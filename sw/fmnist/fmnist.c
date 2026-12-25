@@ -5,18 +5,7 @@
  * software model of the accelerator) and in the firmware.
  * ============================================================================ */
 #include "fmnist.h"
-
-static inline uint32_t popcount64(uint64_t v)
-{
-#if defined(__GNUC__)
-   return (uint32_t)__builtin_popcountll(v);
-#else
-   v = v - ((v >> 1) & 0x5555555555555555ULL);
-   v = (v & 0x3333333333333333ULL) + ((v >> 2) & 0x3333333333333333ULL);
-   v = (v + (v >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-   return (uint32_t)((v * 0x0101010101010101ULL) >> 56);
-#endif
-}
+#include "bnn_popcount.h"
 
 /* ---- layer 1 + 2 + 3: conv 3x3 on the image, max-pool 2x2, threshold ----
  * The original adds the products to a float that starts at the bias; here the
@@ -48,6 +37,69 @@ void fm_layer1(const uint8_t img[784], uint64_t l3[196])
          for (int c = 0; c < 64; c++)
             if (mx[c] > fm_t1[c]) v |= 1ULL << (63 - c);
          l3[ph * 14 + pw] = v;
+      }
+}
+
+/* ---- layer 1 + 2 + 3, fast: the same result with fewer operations ----
+ * The weights are +1/-1, so s[c] = 2 * (sum of the inputs with weight +1) -
+ * (sum of all 9 inputs). For each of the 4 pixels q of a pool window, two
+ * tables hold these partial results for every subset of the inputs:
+ *   ta[m][q] = 2 * (sum of the inputs k in 0..4 with bit k of m) - (sum of all 9)
+ *   tb[m][q] = 2 * (sum of the inputs k in 5..8 with bit k-5 of m)
+ * (46 additions per pixel). A channel c with the weight-+1 subsets m5, m4
+ * then gets s = ta[m5][q] + tb[m4][q]: two table reads and an addition
+ * instead of 9 multiply-adds, the 4 pixels side by side in memory, the
+ * maximum of the pool window in a register. The image is read from a copy
+ * with a zero border (30x30): a neighbour outside adds 0, as the skipped
+ * products of the original. */
+void fm_layer1_fast(const uint8_t img[784], uint64_t l3[196])
+{
+   static uint8_t pad[30 * 30];          /* border stays 0 */
+   static uint8_t i5[64], i4[64];        /* channel -> subsets with weight +1 */
+   static int     init = 0;
+
+   if (!init) {
+      for (int c = 0; c < 64; c++) {
+         i5[c] = i4[c] = 0;
+         for (int k = 0; k < 5; k++) if (fm_w1[k][c] > 0) i5[c] |= (uint8_t)(1u << k);
+         for (int k = 5; k < 9; k++) if (fm_w1[k][c] > 0) i4[c] |= (uint8_t)(1u << (k - 5));
+      }
+      init = 1;
+   }
+   for (int h = 0; h < 28; h++)
+      for (int w = 0; w < 28; w++) pad[(h + 1) * 30 + w + 1] = img[h * 28 + w];
+
+   for (int ph = 0; ph < 14; ph++)
+      for (int pw = 0; pw < 14; pw++) {
+         int32_t ta[32][4], tb[16][4];
+         for (int q = 0; q < 4; q++) {                 /* pool window */
+            /* 3x3 window of output pixel (2ph + q/2, 2pw + q%2) */
+            const uint8_t *p = pad + (2 * ph + (q >> 1)) * 30 + 2 * pw + (q & 1);
+            int32_t x[9], s = 0;
+            for (int k = 0; k < 9; k++) {
+               x[k] = p[(k / 3) * 30 + k % 3];
+               s += x[k];
+            }
+            ta[0][q] = -s;
+            for (int j = 0; j < 5; j++)
+               for (int m = 0; m < (1 << j); m++) ta[m | (1 << j)][q] = ta[m][q] + 2 * x[j];
+            tb[0][q] = 0;
+            for (int j = 0; j < 4; j++)
+               for (int m = 0; m < (1 << j); m++) tb[m | (1 << j)][q] = tb[m][q] + 2 * x[j + 5];
+         }
+         uint32_t hi = 0, lo = 0;                      /* channel c at bit 63 - c */
+         for (int c = 0; c < 64; c++) {
+            const int32_t *a = ta[i5[c]], *b = tb[i4[c]];
+            int32_t v = a[0] + b[0], u;
+            u = a[1] + b[1];  if (u > v) v = u;
+            u = a[2] + b[2];  if (u > v) v = u;
+            u = a[3] + b[3];  if (u > v) v = u;
+            if (v > fm_t1[c]) {
+               if (c < 32) hi |= 1u << (31 - c);
+               else        lo |= 1u << (63 - c);
+            }
+         }
+         l3[ph * 14 + pw] = ((uint64_t)hi << 32) | lo;
       }
 }
 
@@ -149,7 +201,7 @@ int fm_layer10(const uint64_t l9[32], int16_t out[10])
    int best = 0;
    for (int d = 0; d < 10; d++) {
       int32_t p = 0;
-      for (int i = 0; i < 32; i++) p += (int32_t)popcount64(~(fm_w10[d][i] ^ l9[i]));
+      for (int i = 0; i < 32; i++) p += (int32_t)bnn_popcount64(~(fm_w10[d][i] ^ l9[i]));
       out[d] = (int16_t)(fm_b10[d] + 2 * p - 2048);
       if (out[d] > out[best]) best = d;
    }
@@ -159,7 +211,7 @@ int fm_layer10(const uint64_t l9[32], int16_t out[10])
 int fm_infer(fm_ctx_t *ctx, const uint8_t img[784], int16_t out[10])
 {
    static uint64_t l3[196], l4[196], l6[49], l9[32];
-   fm_layer1(img, l3);
+   fm_layer1_fast(img, l3);
    fm_layer4(ctx, l3, l4);
    fm_pool(l4, l6);
    fm_layer8(ctx, l6, l9);

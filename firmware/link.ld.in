@@ -1,0 +1,61 @@
+/* ===========================================================================
+ * Linker script of the Fashion-MNIST firmware (preprocessed by the Makefile:
+ * EXEC_SIZE, STACK_SIZE). Startup code: deps/Edge-MPSoC/firmware/common/crt0.S.
+ *
+ * Everything of the CPU is in the Exec SRAM: vectors, code, constants, .data,
+ * .bss (with the FreeRTOS heap and the task stacks), main/interrupt stack.
+ * The Data SRAM is left to the accelerator: during a job its read DMA streams
+ * the weights from there at full bandwidth, and a CPU that kept its stack
+ * there would wait for the bus (a context switch would take longer than the
+ * job). The CPU reads only the test images there, between the jobs.
+ * The data addresses (weights, images, job buffers) are in fmnist_layout.h.
+ *
+ * Differences to common/link.ld.in of Edge-MPSoC: one memory region; .data
+ * is placed where it is loaded (crt0 copies it onto itself); no DMA area.
+ * =========================================================================== */
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+
+MEMORY
+{
+   EXEC (rwx) : ORIGIN = 0x00000000, LENGTH = EXEC_SIZE
+}
+
+SECTIONS
+{
+   .text : {
+      KEEP(*(.text.start))
+      *(.text .text.*)
+      *(.rodata .rodata.* .srodata .srodata.*)
+      . = ALIGN(4);
+   } > EXEC
+
+   .data : {
+      . = ALIGN(4);
+      __data_start = .;
+      *(.data .data.*)
+      __global_pointer$ = . + 0x800;
+      *(.sdata .sdata.*)
+      . = ALIGN(4);
+      __data_end = .;
+   } > EXEC
+   __data_load = LOADADDR(.data);
+
+   .bss (NOLOAD) : {
+      . = ALIGN(4);
+      __bss_start = .;
+      *(.sbss .sbss.* .bss .bss.* COMMON)
+      . = ALIGN(4);
+      __bss_end = .;
+   } > EXEC
+
+   /* main stack; with FreeRTOS the interrupt stack */
+   .stack (NOLOAD) : {
+      . = ALIGN(16);
+      __stack_bottom = .;
+      . = . + STACK_SIZE;
+      __stack_top = .;
+   } > EXEC
+
+   /DISCARD/ : { *(.comment) *(.riscv.attributes) }
+}

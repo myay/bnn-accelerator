@@ -51,7 +51,8 @@ typedef struct {
 } fm_ctx_t;
 
 /* the layers; l3: 14x14 pixel words, l4: 14x14, l6: 7x7, l9: 2048 bits */
-void fm_layer1(const uint8_t img[784], uint64_t l3[196]);
+void fm_layer1(const uint8_t img[784], uint64_t l3[196]);        /* as the original */
+void fm_layer1_fast(const uint8_t img[784], uint64_t l3[196]);   /* same result, faster */
 void fm_layer4(fm_ctx_t *ctx, const uint64_t l3[196], uint64_t l4[196]);
 void fm_pool(const uint64_t l4[196], uint64_t l6[49]);
 void fm_layer8(fm_ctx_t *ctx, const uint64_t l6[49], uint64_t l9[32]);

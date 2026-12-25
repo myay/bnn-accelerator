@@ -18,6 +18,7 @@ modules/npu_wrapper/regs/generated/npu_wrapper_regs.sv       soc/regs/generated/
 modules/picorv32/cpu_picorv32_axi.sv                         soc/rtl/cpu_picorv32_axi.sv                 3e6960a
 # testbenches
 modules/soc_top/soc_tb.sv                                    soc/tb/soc_tb.sv                            3e6960a
+verification/firmware/soc_fw_tb.sv                          soc/tb/soc_fw_tb.sv                         3e6960a
 verification/uvm/tb_top/soc_uvm_tb.sv                        soc/uvm/soc_uvm_tb.sv                       3e6960a
 verification/uvm/tests/test_pkg.sv                           soc/uvm/test_pkg.sv                         3e6960a
 verification/uvm/agents/cpu_axi_agent/sequences/npu_job_seq.sv  soc/uvm/npu_job_seq.sv                   3e6960a

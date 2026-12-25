@@ -39,7 +39,7 @@ class axi_scoreboard extends uvm_scoreboard;
    // (NPU, data sampler) are not memory: hardware changes them (e.g. the
    // NPU status register), so they are not checked here.
    function bit is_memory(logic [31:0] addr);
-      return (addr inside {[32'h0000_0000 : 32'h0000_7FFF]}) ||   // Exec SRAM (32 KiB)
+      return (addr inside {[32'h0000_0000 : 32'h0000_FFFF]}) ||   // Exec SRAM (64 KiB)
              (addr inside {[32'h1000_0000 : 32'h101F_FFFF]}) ||   // Data SRAM (2 MiB)
              (addr inside {[32'h1020_0000 : 32'h1020_7FFF]});     // Input SRAM (32 KiB)
    endfunction

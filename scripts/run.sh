@@ -2,11 +2,13 @@
 # =============================================================================
 # Builds and runs a SoC testbench with the BNN accelerator (Verilator).
 #
-#   scripts/run.sh [tb|uvm] [M=<units>] [N=<gates>] [stub] [wf] [debug] [cov] [+plusargs]
+#   scripts/run.sh [tb|uvm|fw] [M=<units>] [N=<gates>] [stub] [wf] [debug] [cov] [+plusargs]
 #
 #   tb     directed SoC testbench (soc/tb/soc_tb.sv): SRAM, data sampler,
 #          BNN layer job, SPI                                       (default)
 #   uvm    UVM testbench (soc/uvm/soc_uvm_tb.sv), test with +UVM_TESTNAME=...
+#   fw     firmware testbench (soc/tb/soc_fw_tb.sv): PicoRV32 runs +FIRMWARE,
+#          +DATA loads the Data SRAM (firmware/Makefile builds both)
 #   M, N   configuration of the accelerator (default 16 x 128)
 #   stub   NPU stub instead of the accelerator (uvm: the stub, status and
 #          firmware tests of the SoC)
@@ -19,16 +21,18 @@
 #   scripts/run.sh uvm +UVM_TESTNAME=npu_bnn_rand_test +NUM_JOBS=10
 #   scripts/run.sh uvm M=8 N=256 +UVM_TESTNAME=npu_bnn_corner_test
 #   scripts/run.sh uvm stub +UVM_TESTNAME=fw_test +FIRMWARE=deps/Edge-MPSoC/firmware/build/boot_test.hex
+#   scripts/run.sh fw +FIRMWARE=build/fw/16x128/fmnist_rtos.hex +DATA=build/fw/16x128/fmnist_data_0_10.hex
 #
 # Build folder: build/<mode>_<M>x<N> (or build/<mode>_stub); BUILD=0 runs an
-# existing build again. UVM needs UVM_HOME (see the UVM README of Edge-MPSoC).
+# existing build again, BUILD_ONLY=1 only builds. UVM needs UVM_HOME (see
+# the UVM README of Edge-MPSoC).
 # =============================================================================
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}" || exit 1
 
 mode=tb
-case "${1:-}" in tb|uvm) mode="$1"; shift ;; esac
+case "${1:-}" in tb|uvm|fw) mode="$1"; shift ;; esac
 
 M=16; N=128; stub=0; wave=0
 vflags=(); plusargs=()
@@ -53,6 +57,9 @@ case "${mode}" in
    tb)  top=soc_tb;     filelists=(-f build/filelists/rtl.f)
         [ ${stub} = 1 ] && { echo "tb: the directed testbench tests the BNN accelerator (no stub)"; exit 1; }
         vflags+=(-GBnnM="${M}" -GBnnN="${N}") ;;
+   fw)  top=soc_fw_tb;  filelists=(-f build/filelists/rtl.f -f build/filelists/fw.f)
+        [ ${stub} = 1 ] && { echo "fw: use the UVM fw_test for the stub (scripts/run.sh uvm stub ...)"; exit 1; }
+        vflags+=(-GBnnM="${M}" -GBnnN="${N}") ;;
    uvm) top=soc_uvm_tb; filelists=(-f build/filelists/rtl.f -f build/filelists/uvm.f)
         [ -n "${UVM_HOME:-}" ] || { echo "UVM_HOME is not set"; exit 1; }
         vflags+=(--coverage-user -DUVM_NO_DPI -GNpuBnn=$((1 - stub)) -GBnnM="${M}" -GBnnN="${N}") ;;
@@ -63,7 +70,8 @@ obj="build/${mode}_${cfg}"
 if [ "${BUILD:-1}" = 1 ]; then
    rm -rf "${obj}"
    printf "Mode: %s   Top: %s   Accelerator: %s   Build: %s\n" "${mode}" "${top}" "${cfg}" "${obj}"
-   verilator --binary --timing --timescale 1ns/1ps --assert -j 0 \
+   # -O2 for the C++ of the model: about 1.3x faster simulation than the default
+   verilator --binary --timing --timescale 1ns/1ps --assert -j 0 -CFLAGS -O2 \
       "${vflags[@]}" \
       -Wno-fatal -Wno-CASTCONST -Wno-CONSTRAINTIGN -Wno-DECLFILENAME -Wno-REALCVT \
       -Wno-STMTDLY -Wno-UNDRIVEN -Wno-UNOPTFLAT -Wno-VARHIDDEN -Wno-WIDTH \
@@ -71,6 +79,7 @@ if [ "${BUILD:-1}" = 1 ]; then
       || { grep -E "%Error" "${obj}.build.log" | head -20; echo "build failed: ${obj}.build.log"; exit 1; }
 fi
 
+[ "${BUILD_ONLY:-0}" = 1 ] && exit 0
 cd "${obj}" || exit 1
 "./V${top}" "${plusargs[@]}"
 rc=$?

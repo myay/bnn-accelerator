@@ -9,18 +9,7 @@
  * (two's complement), output bit = acc > 0.
  * ============================================================================ */
 #include "bnn_job.h"
-
-static inline uint32_t popcount64(uint64_t v)
-{
-#if defined(__GNUC__)
-   return (uint32_t)__builtin_popcountll(v);
-#else
-   v = v - ((v >> 1) & 0x5555555555555555ULL);
-   v = (v & 0x3333333333333333ULL) + ((v >> 2) & 0x3333333333333333ULL);
-   v = (v + (v >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-   return (uint32_t)((v * 0x0101010101010101ULL) >> 56);
-#endif
-}
+#include "bnn_popcount.h"
 
 void bnn_job_sw(const bnn_job_t *job, void *user)
 {
@@ -45,7 +34,7 @@ void bnn_job_sw(const bnn_job_t *job, void *user)
                const uint64_t *w = blk + (tc + c * M + i) * wpc;
                const uint64_t *x = job->x + (c * D + d) * wpc;
                uint32_t pc = 0;
-               for (uint32_t q = 0; q < wpc; q++) pc += popcount64(~(w[q] ^ x[q]));
+               for (uint32_t q = 0; q < wpc; q++) pc += bnn_popcount64(~(w[q] ^ x[q]));
                acc = (uint16_t)(acc + pc);
             }
             if ((int16_t)acc > 0) {

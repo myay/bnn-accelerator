@@ -6,7 +6,7 @@
 //   - 6 x 5 crossbar: master 5 = second NPU read DMA (inputs), target 4 =
 //     input SRAM (32 KiB at 0x1020_0000, only the NPU input DMA, the CPUs,
 //     the BFM and the SPI bridge reach it)
-//   - Data SRAM 2 MiB (weights of a network), Exec SRAM 32 KiB
+//   - Data SRAM 2 MiB (weights of a network), Exec SRAM 64 KiB
 //   - NpuCore = "BNN" (bnn_accel, parameters BnnM, BnnN) or "STUB"
 //   - SRAM init files as parameters (default: none)
 //   - NPU DMA port (1) reaches the Data SRAM and the input SRAM
@@ -164,11 +164,12 @@ module soc #(
    // SRAM sizes: MemDepth words of 8 bytes. The address windows below have
    // exactly this size: an access behind the end gets a DECERR from the
    // crossbar instead of wrapping around to the start of the SRAM.
-   //   Exec SRAM  32 KiB  at 0x0000_0000
+   //   Exec SRAM  64 KiB  at 0x0000_0000 (code; the BNN firmware also keeps
+   //              its data and stacks here, away from the weight traffic)
    //   Data SRAM   2 MiB  at 0x1000_0000 (weights, firmware data, images)
    //   Input SRAM 32 KiB  at 0x1020_0000 (inputs of a BNN layer job: the
    //              input buffer of 256 chunks of up to 512 bits, plus room)
-   localparam int unsigned ExecMemDepth  = 4096;
+   localparam int unsigned ExecMemDepth  = 8192;
    localparam int unsigned DataMemDepth  = 262144;
    localparam int unsigned InputMemDepth = 4096;
    localparam logic [31:0] ExecMemBytes  = ExecMemDepth * 8;
@@ -200,7 +201,7 @@ module soc #(
 									 '{
 									   idx:        32'd0, // Executable SRAM (Boot Space)
 									   start_addr: 32'h00000000,
-									   end_addr:   ExecMemBytes - 1 // 32 KiB Exec SRAM
+									   end_addr:   ExecMemBytes - 1 // 64 KiB Exec SRAM
 									   }
 									 };
 
