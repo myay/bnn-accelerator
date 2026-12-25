@@ -1,0 +1,26 @@
+# Overlay: SoC files of the Edge-MPSoC submodule (deps/Edge-MPSoC) that this
+# repository replaces with an adapted copy. The submodule is never edited.
+#
+#   <path in the submodule>  <copy in this repository>  <submodule commit of the copy>
+#
+# scripts/gen_filelists.py uses the copies instead of the originals;
+# scripts/check_overlay.sh reports originals that changed in the submodule
+# since the copy was made (to be merged by hand when the pin moves).
+# A copy that is only reached through `include (UVM classes) is found first
+# because its directory comes first in the include path.
+
+# RTL
+modules/soc_top/soc.sv                                       soc/rtl/soc.sv                              3e6960a
+modules/npu_wrapper/npu_wrapper.sv                           soc/rtl/npu_wrapper.sv                      3e6960a
+modules/npu_wrapper/regs/npu_wrapper_regs.rdl                soc/regs/npu_wrapper_regs.rdl               3e6960a
+modules/npu_wrapper/regs/generated/npu_wrapper_regs_pkg.sv   soc/regs/generated/npu_wrapper_regs_pkg.sv  3e6960a
+modules/npu_wrapper/regs/generated/npu_wrapper_regs.sv       soc/regs/generated/npu_wrapper_regs.sv      3e6960a
+modules/picorv32/cpu_picorv32_axi.sv                         soc/rtl/cpu_picorv32_axi.sv                 3e6960a
+# testbenches
+modules/soc_top/soc_tb.sv                                    soc/tb/soc_tb.sv                            3e6960a
+verification/uvm/tb_top/soc_uvm_tb.sv                        soc/uvm/soc_uvm_tb.sv                       3e6960a
+verification/uvm/tests/test_pkg.sv                           soc/uvm/test_pkg.sv                         3e6960a
+verification/uvm/agents/cpu_axi_agent/sequences/npu_job_seq.sv  soc/uvm/npu_job_seq.sv                   3e6960a
+verification/uvm/env/npu_observer.sv                         soc/uvm/npu_observer.sv                     3e6960a
+verification/uvm/env/npu_scoreboard.sv                       soc/uvm/npu_scoreboard.sv                   3e6960a
+verification/uvm/env/axi_scoreboard.sv                       soc/uvm/axi_scoreboard.sv                   3e6960a
