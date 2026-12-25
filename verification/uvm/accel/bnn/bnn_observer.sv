@@ -13,7 +13,7 @@
 class bnn_observer extends npu_observer;
    `uvm_component_utils(bnn_observer)
 
-   localparam bit [15:0] BNN_CTRL = 16'h30;
+   localparam bit [15:0] BNN_CTRL = bnn_cfg::REG_CTRL;
 
    function new(string name = "bnn_observer", uvm_component parent = null);
       super.new(name, parent);

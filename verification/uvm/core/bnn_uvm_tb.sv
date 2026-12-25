@@ -4,7 +4,7 @@
 //   bnn_core with the UVM environment of bnn_pkg. The core parameters are
 //   parameters of this module (Verilator -G...) and go into the environment
 //   through bnn_cfg, so one environment checks every configuration.
-//   Run: verification/uvm/bnn/run_bnn_uvm.sh  (+UVM_TESTNAME=bnn_full_test)
+//   Run: verification/uvm/core/run_bnn_uvm.sh  (+UVM_TESTNAME=bnn_full_test)
 // ============================================================================
 
 `timescale 1ns/1ps

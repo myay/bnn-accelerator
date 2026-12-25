@@ -14,9 +14,9 @@ class npu_bnn_smoke_test extends npu_bnn_base_test;
    virtual task run_phase(uvm_phase phase);
       phase.raise_objection(this);
       `uvm_info(get_type_name(), "[TEST] one fixed BNN job", UVM_LOW)
-      run_job("smoke_seq", make_job(3, 2, 3, 32'h1000_0800,
-                                    cfg.SPLIT ? 32'h1001_0400 : 32'h1000_1400,
-                                    cfg.SPLIT ? 32'h1001_1800 : 32'h1000_1C00));
+      run_job("smoke_seq", make_job(3, 2, 3, cfg.DATA_SRAM + 'h0800,
+                                    cfg.SPLIT ? cfg.INPUT_SRAM + 'h0400 : cfg.DATA_SRAM + 'h1400,
+                                    cfg.SPLIT ? cfg.INPUT_SRAM + 'h1800 : cfg.DATA_SRAM + 'h1C00));
       `uvm_info(get_type_name(), "[TEST] done", UVM_LOW)
       phase.drop_objection(this);
    endtask

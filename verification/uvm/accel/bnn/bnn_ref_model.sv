@@ -14,7 +14,7 @@ class bnn_ref_model extends npu_ref_model;
    `uvm_object_utils(bnn_ref_model)
 
    // register offsets of the BNN core (npu_wrapper_regs.rdl)
-   localparam bit [15:0] REG_C = 16'h18, REG_G = 16'h1C, REG_D = 16'h20;
+   localparam bit [15:0] REG_C = bnn_cfg::REG_C, REG_G = bnn_cfg::REG_G, REG_D = bnn_cfg::REG_D;
 
    bnn_cfg cfg;
 

@@ -16,9 +16,10 @@ typedef enum { THR_MEAN, THR_RANDOM, THR_MIN, THR_MAX, THR_EXACT } bnn_thr_e;
 class bnn_workload extends uvm_sequence_item;
    `uvm_object_utils(bnn_workload)
 
-   localparam bit [31:0] DATA_SRAM  = 32'h1000_0000;
-   localparam bit [31:0] INPUT_SRAM = 32'h1001_0000;
-   localparam bit [31:0] SRAM_SIZE  = 32'h0000_2000;   // 8 KiB physical each
+   localparam bit [31:0] DATA_SRAM  = bnn_cfg::DATA_SRAM;
+   localparam bit [31:0] DATA_SIZE  = bnn_cfg::DATA_SIZE;
+   localparam bit [31:0] INPUT_SRAM = bnn_cfg::INPUT_SRAM;
+   localparam bit [31:0] INPUT_SIZE = bnn_cfg::INPUT_SIZE;
 
    // hardware configuration (copied from bnn_cfg by set_cfg)
    int unsigned m = 8, n = 64, tcn = 1, r = 64, xbd = 256;
@@ -60,21 +61,26 @@ class bnn_workload extends uvm_sequence_item;
       obytes == 8 * ((G * m * D + 63) / 64);
    }
 
-   // all 8-byte aligned, inside the 8 KiB SRAMs, no overlap
+   // run time of a random job: weight block at most WBLK_MAX bytes (the data
+   // SRAM is much larger; the corner test covers the largest block)
+   localparam int unsigned WBLK_MAX = 64 * 1024;
+   constraint c_run_time { wbytes <= WBLK_MAX; }
+
+   // all 8-byte aligned, inside the SRAMs, no overlap
    constraint c_addr {
       waddr[2:0] == 0;  xaddr[2:0] == 0;  dst[2:0] == 0;
-      waddr inside {[DATA_SRAM : DATA_SRAM + SRAM_SIZE - 8]};
-      waddr + wbytes <= DATA_SRAM + SRAM_SIZE;
+      waddr inside {[DATA_SRAM : DATA_SRAM + DATA_SIZE - 8]};
+      waddr + wbytes <= DATA_SRAM + DATA_SIZE;
       if (split) {
-         xaddr inside {[INPUT_SRAM : INPUT_SRAM + SRAM_SIZE - 8]};
-         xaddr + xbytes <= INPUT_SRAM + SRAM_SIZE;
+         xaddr inside {[INPUT_SRAM : INPUT_SRAM + INPUT_SIZE - 8]};
+         xaddr + xbytes <= INPUT_SRAM + INPUT_SIZE;
       } else {
-         xaddr inside {[DATA_SRAM : DATA_SRAM + SRAM_SIZE - 8]};
-         xaddr + xbytes <= DATA_SRAM + SRAM_SIZE;
+         xaddr inside {[DATA_SRAM : DATA_SRAM + DATA_SIZE - 8]};
+         xaddr + xbytes <= DATA_SRAM + DATA_SIZE;
          (waddr + wbytes <= xaddr) || (xaddr + xbytes <= waddr);
       }
-      (dst inside {[DATA_SRAM : DATA_SRAM + SRAM_SIZE - 8]} && dst + obytes <= DATA_SRAM + SRAM_SIZE) ||
-      (split && dst inside {[INPUT_SRAM : INPUT_SRAM + SRAM_SIZE - 8]} && dst + obytes <= INPUT_SRAM + SRAM_SIZE);
+      (dst inside {[DATA_SRAM : DATA_SRAM + DATA_SIZE - 8]} && dst + obytes <= DATA_SRAM + DATA_SIZE) ||
+      (split && dst inside {[INPUT_SRAM : INPUT_SRAM + INPUT_SIZE - 8]} && dst + obytes <= INPUT_SRAM + INPUT_SIZE);
       (waddr + wbytes <= dst) || (dst + obytes <= waddr);
       (xaddr + xbytes <= dst) || (dst + obytes <= xaddr);
    }

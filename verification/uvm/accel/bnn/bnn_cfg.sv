@@ -3,7 +3,7 @@
 // Hardware configuration of the BNN core in the SoC, as built (parameters of
 // soc_uvm_tb, published in uvm_config_db). Read by the BNN workload,
 // reference model, scoreboard and coverage, so that they follow the build.
-// Derived sizes follow modules/bnn_core/README.md.
+// Derived sizes follow rtl/README.md.
 // ============================================================================
 class bnn_cfg extends uvm_object;
    `uvm_object_utils(bnn_cfg)
@@ -11,10 +11,17 @@ class bnn_cfg extends uvm_object;
    int unsigned	M = 8, N = 64, WS = 0, R = 64, XB_DEPTH = 256;
    bit		SPLIT = 0, XBUF = 0, WPRE = 0;
 
-   // memories (8 KiB each, physical)
-   localparam bit [31:0] DATA_SRAM  = 32'h1000_0000;   // weight block
-   localparam bit [31:0] INPUT_SRAM = 32'h1001_0000;   // inputs (BnnSplit)
-   localparam bit [31:0] SRAM_SIZE  = 32'h0000_2000;
+   // memories (soc/rtl/soc.sv)
+   localparam bit [31:0] DATA_SRAM  = 32'h1000_0000;   // weight block, results
+   localparam bit [31:0] DATA_SIZE  = 32'h0020_0000;   // 2 MiB
+   localparam bit [31:0] INPUT_SRAM = 32'h1020_0000;   // inputs
+   localparam bit [31:0] INPUT_SIZE = 32'h0000_8000;   // 32 KiB
+
+   // BNN registers of the NPU wrapper (offsets, soc/regs/npu_wrapper_regs.rdl)
+   localparam bit [15:0] REG_ID     = 16'h40, REG_CONFIG = 16'h44, REG_LIMITS = 16'h48;
+   localparam bit [15:0] REG_C      = 16'h4C, REG_G      = 16'h50, REG_D      = 16'h54;
+   localparam bit [15:0] REG_WADDR  = 16'h58, REG_XADDR  = 16'h5C;
+   localparam bit [15:0] REG_CTRL   = 16'h60, REG_STATUS = 16'h64;
 
    function new(string name = "bnn_cfg");
       super.new(name);

@@ -1,12 +1,14 @@
 // ============================================================================
 // Sequence: bnn_job_seq
 // One BNN layer job through the CPU AXI agent, as firmware would do it
-// (modules/bnn_core/README.md, "Registers"):
+// (rtl/README.md, "Registers"):
 //   1. weight block and inputs into the SRAMs (bnn_workload memory images)
 //   2. C, G, D, WADDR, XADDR, write DMA (result address, length, start),
 //      then BNN_CTRL.start: the descriptor generator issues the reads
-//   3. wait for completion (event of bnn_observer) or timeout
-// Extends npu_job_seq: only prepare(), write_data() and program_job() differ.
+//   3. poll REG_WDMA_STATUS until done, check both status registers, clear
+//      done (npu_job_seq), cross-checked with the event of bnn_observer
+// Extends npu_job_seq: only describe(), prepare(), write_data() and
+// program_job() differ.
 // The workload is randomized here unless the test sets 'bwl' before start().
 // ============================================================================
 class bnn_job_seq extends npu_job_seq;
@@ -41,14 +43,14 @@ class bnn_job_seq extends npu_job_seq;
    endtask
 
    virtual task program_job();
-      write(NPU_BASE + 'h18, bwl.C);
-      write(NPU_BASE + 'h1C, bwl.G);
-      write(NPU_BASE + 'h20, bwl.D);
-      write(NPU_BASE + 'h28, bwl.waddr);      // weight block
-      write(NPU_BASE + 'h2C, bwl.xaddr);      // inputs
-      write(NPU_BASE + 'h0C, bwl.dst);        // WDMA_ADDR
-      write(NPU_BASE + 'h10, bwl.obytes);     // WDMA_LEN (bytes)
-      write(NPU_BASE + 'h14, 1);              // WDMA start
-      write(NPU_BASE + 'h30, 1);              // BNN start
+      write(NPU_BASE + bnn_cfg::REG_C,     bwl.C);
+      write(NPU_BASE + bnn_cfg::REG_G,     bwl.G);
+      write(NPU_BASE + bnn_cfg::REG_D,     bwl.D);
+      write(NPU_BASE + bnn_cfg::REG_WADDR, bwl.waddr);   // weight block
+      write(NPU_BASE + bnn_cfg::REG_XADDR, bwl.xaddr);   // inputs
+      write(WDMA_ADDR, bwl.dst);
+      write(WDMA_LEN,  bwl.obytes);                      // bytes
+      write(WDMA_CTRL, 1);                               // write DMA start
+      write(NPU_BASE + bnn_cfg::REG_CTRL,  1);           // BNN start
    endtask
 endclass

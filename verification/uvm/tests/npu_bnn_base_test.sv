@@ -6,13 +6,16 @@
 //   npu_observer   -> bnn_observer    (BNN start register, generator reads)
 //   npu_scoreboard -> bnn_scoreboard  (read side of the descriptor generator)
 //   npu_coverage   -> bnn_coverage    (layer size, result, placement)
+// A third AXI monitor (dx_mon) watches the second read port of the NPU (the
+// input DMA) and feeds the observer like the data port.
 // The hardware configuration comes from the testbench (bnn_cfg); the tests
-// need a BNN build: ./run_soc_tb.sh uvm bnn +UVM_TESTNAME=npu_bnn_..._test
+// need a BNN build: scripts/run.sh uvm +UVM_TESTNAME=npu_bnn_..._test
 // ============================================================================
 class npu_bnn_base_test extends npu_base_test;
    `uvm_component_utils(npu_bnn_base_test)
 
-   bnn_cfg cfg;
+   bnn_cfg          cfg;
+   axi_port_monitor dx_mon;   // second read port of the NPU (input DMA)
 
    function new(string name = "npu_bnn_base_test", uvm_component parent = null);
       super.new(name, parent);
@@ -21,7 +24,7 @@ class npu_bnn_base_test extends npu_base_test;
    virtual function void build_phase(uvm_phase phase);
       cfg = bnn_cfg::type_id::create("cfg");
       if (!cfg.load(this))
-        `uvm_fatal(get_type_name(), "this test needs the BNN core in the NPU wrapper: build with ./run_soc_tb.sh uvm bnn ...")
+        `uvm_fatal(get_type_name(), "this test needs the BNN accelerator in the NPU wrapper (a build without stub)")
       if (cfg.N < 64)
         `uvm_fatal(get_type_name(), "the descriptor generator needs N >= 64")
       `uvm_info(get_type_name(), {"BNN core: ", cfg.name(), " (", cfg.convert2string(), ")"}, UVM_LOW)
@@ -32,6 +35,19 @@ class npu_bnn_base_test extends npu_base_test;
       set_type_override_by_type(npu_scoreboard::get_type(), bnn_scoreboard::get_type());
       set_type_override_by_type(npu_coverage::get_type(),   bnn_coverage::get_type());
       super.build_phase(phase);
+
+      begin
+         virtual axi_mon_if dx_vif;
+         if (!uvm_config_db#(virtual axi_mon_if)::get(this, "", "npu_dx_vif", dx_vif))
+           `uvm_fatal(get_type_name(), "npu_dx_vif not found")
+         uvm_config_db#(virtual axi_mon_if)::set(this, "dx_mon", "vif", dx_vif);
+         dx_mon = axi_port_monitor::type_id::create("dx_mon", this);
+      end
+   endfunction
+
+   virtual function void connect_phase(uvm_phase phase);
+      super.connect_phase(phase);
+      dx_mon.ap.connect(observer.dat_export);   // both data ports feed one job
    endfunction
 
    // one job: random (wl == null) or the given workload
@@ -71,9 +87,9 @@ class npu_bnn_base_test extends npu_base_test;
       waddr = cfg.DATA_SRAM + woff;
       xaddr = cfg.SPLIT ? cfg.INPUT_SRAM : waddr + wb;
       dst   = dst_data ? ((cfg.SPLIT ? waddr : xaddr) + (cfg.SPLIT ? wb : xb)) : xaddr + xb;
-      wend  = cfg.DATA_SRAM + cfg.SRAM_SIZE;
-      xend  = (cfg.SPLIT ? cfg.INPUT_SRAM : cfg.DATA_SRAM) + cfg.SRAM_SIZE;
-      oend  = (dst >= cfg.INPUT_SRAM) ? cfg.INPUT_SRAM + cfg.SRAM_SIZE : wend;
+      wend  = cfg.DATA_SRAM + cfg.DATA_SIZE;
+      xend  = cfg.SPLIT ? cfg.INPUT_SRAM + cfg.INPUT_SIZE : wend;
+      oend  = (dst >= cfg.INPUT_SRAM) ? cfg.INPUT_SRAM + cfg.INPUT_SIZE : wend;
       if (waddr + wb > wend || xaddr + xb > xend || dst + ob > oend)
         `uvm_fatal(get_type_name(), $sformatf("corner job C=%0d G=%0d D=%0d does not fit into the SRAMs (%s)",
                                               C, G, D, cfg.name()))

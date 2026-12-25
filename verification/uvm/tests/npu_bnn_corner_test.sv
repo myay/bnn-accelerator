@@ -18,17 +18,19 @@ class npu_bnn_corner_test extends npu_bnn_base_test;
    endfunction
 
    virtual task run_phase(uvm_phase phase);
-      int unsigned cm = cfg.cmax(), dm = cfg.dmax(), wb, cfull;
+      int unsigned cm = cfg.cmax(), dm = cfg.dmax(), wb, woff, cfull;
       phase.raise_objection(this);
       `uvm_info(get_type_name(), {"[TEST] directed corner-case BNN jobs, ", cfg.name()}, UVM_LOW)
 
-      // largest weight block, placed so that it crosses 4 KiB
+      // largest weight block, placed so that its middle lies on a 4 KiB
+      // boundary (offset from the start of the data SRAM)
       wb = cfg.wchunks(cm, 1) * cfg.wpc() * 8;
+      woff = (((wb / 2) + 32'hFFF) & ~32'hFFF) - wb / 2;
       // C for the largest D: input buffer full, or C = 2 without input buffer
       cfull = cfg.XBUF ? cfg.XB_DEPTH / dm : 2;
 
       run_job("smallest",  place_job(1,     1, 1));
-      run_job("max_wblk",  place_job(cm,    1, 4, BPAT_RANDOM, BPAT_RANDOM, THR_MEAN, (32'h1000 - wb / 2) & ~32'h7));
+      run_job("max_wblk",  place_job(cm,    1, 4, BPAT_RANDOM, BPAT_RANDOM, THR_MEAN, woff & ~32'h7));
       run_job("max_d",     place_job(cfull, 2, dm));
       run_job("groups8",   place_job(2,     8, 5, BPAT_RANDOM, BPAT_RANDOM, THR_MEAN, 0, 1));
       run_job("partial",   place_job(5,     1, 3));                       // M*3 result bits: < 64

@@ -1,7 +1,7 @@
 // ============================================================================
 // Package: bnn_pkg
 // Description:
-//   UVM environment for the BNN core (modules/bnn_core), a reference flow for
+//   UVM environment for the BNN core (rtl/), a reference flow for
 //   verifying a stream-based ML accelerator:
 //
 //     sequence --> sequencer --> driver ==> DUT ==> output monitor --+

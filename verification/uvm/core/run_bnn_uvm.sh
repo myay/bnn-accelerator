@@ -2,8 +2,8 @@
 # =============================================================================
 # UVM test of the BNN core (Verilator + uvm-verilator).
 #
-# Usage:  verification/uvm/bnn/run_bnn_uvm.sh [-GM=8 -GN=64 -GDATAFLOW=0 ...] [+UVM_TESTNAME=...]
-#         verification/uvm/bnn/run_bnn_uvm.sh grid     several configurations
+# Usage:  verification/uvm/core/run_bnn_uvm.sh [-GM=8 -GN=64 -GDATAFLOW=0 ...] [+UVM_TESTNAME=...]
+#         verification/uvm/core/run_bnn_uvm.sh grid     several configurations
 # Needs:  verilator, UVM_HOME (uvm-verilator src directory, see ../README.md)
 # Output: build/bnn_uvm/<config>/ (build.log, sim.log), PASS/FAIL per configuration
 # =============================================================================
@@ -25,8 +25,8 @@ run_one() {   # $@: -G options and plusargs
            +incdir+"${UVM_HOME}" +define+UVM_NO_DPI --top-module bnn_uvm_tb \
            --Mdir "${dir}/obj" "${gopts[@]}" \
            "${UVM_HOME}/uvm_pkg.sv" \
-           "${REPO}/modules/bnn_core/bnn_popcount.sv" "${REPO}/modules/bnn_core/bnn_gearbox.sv" "${REPO}/modules/bnn_core/bnn_buf_mem.sv" \
-           "${REPO}/modules/bnn_core/bnn_core.sv" \
+           "${REPO}/rtl/bnn_popcount.sv" "${REPO}/rtl/bnn_gearbox.sv" "${REPO}/rtl/bnn_buf_mem.sv" \
+           "${REPO}/rtl/bnn_core.sv" \
            "${DIR}/bnn_if.sv" "${DIR}/bnn_pkg.sv" "${DIR}/bnn_uvm_tb.sv" > "${dir}/build.log" 2>&1; then
          echo "BUILD FAILED  ${name}  (${dir}/build.log)"; return 1
       fi

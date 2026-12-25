@@ -16,8 +16,8 @@
 class bnn_scoreboard extends npu_scoreboard;
    `uvm_component_utils(bnn_scoreboard)
 
-   localparam bit [15:0] REG_C = 16'h18, REG_G = 16'h1C, REG_D = 16'h20;
-   localparam bit [15:0] REG_WADDR = 16'h28, REG_XADDR = 16'h2C;
+   localparam bit [15:0] REG_C = bnn_cfg::REG_C, REG_G = bnn_cfg::REG_G, REG_D = bnn_cfg::REG_D;
+   localparam bit [15:0] REG_WADDR = bnn_cfg::REG_WADDR, REG_XADDR = bnn_cfg::REG_XADDR;
 
    bnn_cfg cfg;
 

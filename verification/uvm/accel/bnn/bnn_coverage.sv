@@ -16,7 +16,7 @@
 class bnn_coverage extends npu_coverage;
    `uvm_component_utils(bnn_coverage)
 
-   localparam bit [15:0] REG_C = 16'h18, REG_G = 16'h1C, REG_D = 16'h20, REG_WADDR = 16'h28;
+   localparam bit [15:0] REG_C = bnn_cfg::REG_C, REG_G = bnn_cfg::REG_G, REG_D = bnn_cfg::REG_D, REG_WADDR = bnn_cfg::REG_WADDR;
 
    bnn_cfg      cfg;
    int unsigned	C, G, D, cmax, dmax, xbd, out_kind, out_partial, dst_sram, w_4k;
