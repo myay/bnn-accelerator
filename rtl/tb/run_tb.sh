@@ -2,15 +2,15 @@
 # =============================================================================
 # Unit test of bnn_core (Verilator) over a grid of configurations.
 #
-# Usage:  modules/bnn_core/tb/run_tb.sh            full grid
-#         modules/bnn_core/tb/run_tb.sh -GM=8 -GN=128 -GDATAFLOW=1   one config
+# Usage:  rtl/tb/run_tb.sh            full grid
+#         rtl/tb/run_tb.sh -GM=8 -GN=128 -GDATAFLOW=1   one config
 # Output: build/bnn_tb/<config>/ (log per config), PASS/FAIL summary at the end
 # =============================================================================
 set -uo pipefail
 
 TB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RTL_DIR="$(cd "${TB_DIR}/.." && pwd)"
-OUT="${BUILD_DIR:-$(cd "${RTL_DIR}/../.." && pwd)/build}/bnn_tb"
+OUT="${BUILD_DIR:-$(cd "${RTL_DIR}/.." && pwd)/build}/bnn_tb"
 mkdir -p "${OUT}"
 
 run_one() {   # $@: -G options
