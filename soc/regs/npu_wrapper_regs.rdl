@@ -1,0 +1,202 @@
+// OVERLAY of Edge-MPSoC modules/npu_wrapper/regs/npu_wrapper_regs.rdl @ 3e6960a
+// (bnn-accelerator). Registers 0x00-0x20 unchanged (the read DMA status now
+// also covers the descriptors of the BNN accelerator and its second read DMA);
+// new: the BNN accelerator registers from 0x40.
+addrmap npu_wrapper_regs {
+    name = "NPU Control and Status Registers";
+
+    // RDMA
+    reg {
+        name = "RDMA Source Address";
+        field { hw=r; sw=rw; } value[32];
+    } REG_RDMA_ADDR @0x0;
+
+    reg {
+        name = "RDMA Transfer Length";
+        field { hw=r; sw=rw; } value[20];
+    } REG_RDMA_LEN @0x4;
+
+    reg {
+        name = "RDMA Control";
+        field { 
+            hw=r; sw=w; 
+            singlepulse; // Automatically makes it a 1-cycle self-clearing pulse
+	    reset = 1'b0;
+        } valid[1];
+    } REG_RDMA_CTRL @0x8;
+
+    // WDMA
+    reg {
+        name = "WDMA Destination Address";
+        field { hw=r; sw=rw; } value[32];
+    } REG_WDMA_ADDR @0xC;
+
+    reg {
+        name = "WDMA Transfer Length";
+        field { hw=r; sw=rw; } value[20];
+    } REG_WDMA_LEN @0x10;
+
+    reg {
+        name = "WDMA Control";
+        field {
+            hw=r; sw=w;
+            singlepulse;
+	    reset = 1'b0;
+        } valid[1];
+    } REG_WDMA_CTRL @0x14;
+
+    // STATUS: one register per DMA, same layout
+    // Software flow: program and start RDMA and WDMA, poll REG_WDMA_STATUS
+    // until done = 1 (the output is in memory), check error in both
+    // registers, then write 1 to done and error to clear them.
+    // Start a DMA again only when its busy = 0 (a start while the
+    // descriptor of the previous transfer is still pending is ignored).
+    reg {
+        name = "RDMA Status";
+
+        field {
+            name = "Busy";
+            desc = "1 while a read transfer has not finished: a CPU-started RDMA transfer, or the reads of a BNN layer job (both read DMAs).";
+            hw=w; sw=r;
+        } busy[0:0] = 0;
+
+        field {
+            name = "Done";
+            desc = "Set when the read side has finished (busy falls): the last data beat is delivered to the NPU. Cleared by writing 1, by the next RDMA start and by the next BNN job start.";
+            hw=na; sw=rw; woclr; hwset; hwclr;
+        } done[1:1] = 0;
+
+        field {
+            name = "Error";
+            desc = "Set when a read transfer (either read DMA) finishes with an error (err_code != 0). Sticky, cleared by writing 1.";
+            hw=na; sw=rw; woclr; hwset;
+        } error[2:2] = 0;
+
+        field {
+            name = "RDMA Error Code";
+            desc = "Error code of the last finished read side (0: none, 4: SLVERR, 5: DECERR): the first error of its transfers. Written when done is set.";
+            hw=w; sw=r; we;
+        } err_code[7:4] = 0;
+    } REG_RDMA_STATUS @0x18;
+
+    reg {
+        name = "WDMA Status";
+
+        field {
+            name = "Busy";
+            desc = "1 while a started WDMA transfer has not finished.";
+            hw=w; sw=r;
+        } busy[0:0] = 0;
+
+        field {
+            name = "Done";
+            desc = "Set when the WDMA has written the last output (all write responses received): the job is complete. Cleared by writing 1, and by the next WDMA start. Drives the NPU interrupt (REG_IRQ_EN).";
+            hw=r; sw=rw; woclr; hwset; hwclr;
+        } done[1:1] = 0;
+
+        field {
+            name = "Error";
+            desc = "Set when a WDMA transfer finishes with an error (err_code != 0). Sticky, cleared by writing 1.";
+            hw=na; sw=rw; woclr; hwset;
+        } error[2:2] = 0;
+
+        field {
+            name = "WDMA Error Code";
+            desc = "Error code of the last finished WDMA transfer (0: none, 6: SLVERR, 7: DECERR).";
+            hw=w; sw=r; we;
+        } err_code[7:4] = 0;
+    } REG_WDMA_STATUS @0x1C;
+
+    // INTERRUPT
+    // The NPU interrupt (PicoRV32 irq[3]) is high while REG_WDMA_STATUS.done
+    // = 1 and enabled here. The interrupt handler clears done (write 1),
+    // which also clears the interrupt.
+    reg {
+        name = "NPU Interrupt Enable";
+
+        field {
+            name = "Job Done Interrupt Enable";
+            desc = "1: interrupt while REG_WDMA_STATUS.done = 1 (end of a job).";
+            hw=r; sw=rw;
+        } done[0:0] = 0;
+    } REG_IRQ_EN @0x20;
+
+    // ========================================================================
+    // BNN ACCELERATOR (bnn_accel, rtl/bnn_accel.sv)
+    // A layer job: weight block (thresholds and weights) in memory at
+    // REG_BNN_WADDR, inputs (chunk-major) at REG_BNN_XADDR (input SRAM);
+    // set C, G, D; program and start the write DMA (REG_WDMA_ADDR, _LEN =
+    // output bytes, _CTRL); then write REG_BNN_CTRL.start. The job is complete
+    // when REG_WDMA_STATUS.done = 1 (interrupt with REG_IRQ_EN.done).
+    // ========================================================================
+    reg {
+        name = "BNN Identification";
+        desc = "Identifies the accelerator in the NPU wrapper. 0 if the wrapper holds no BNN accelerator (stub).";
+        field { name = "ID";    desc = "0x424E ('BN') for the BNN accelerator"; hw=w; sw=r; } id[15:0];
+        field { name = "Major"; desc = "major version";                         hw=w; sw=r; } major[23:16];
+        field { name = "Minor"; desc = "minor version";                         hw=w; sw=r; } minor[31:24];
+    } REG_BNN_ID @0x40;
+
+    reg {
+        name = "BNN Configuration";
+        desc = "Synthesis parameters of the accelerator.";
+        field { name = "M"; desc = "computing units (neurons per group)";             hw=w; sw=r; } m[7:0];
+        field { name = "N"; desc = "XNOR gates per unit (bits per chunk)";            hw=w; sw=r; } n[19:8];
+    } REG_BNN_CONFIG @0x44;
+
+    reg {
+        name = "BNN Job Limits";
+        desc = "Limits of one layer job: D <= R, C * D <= XB_DEPTH.";
+        field { name = "Max Columns"; desc = "R, accumulators per unit: maximum input columns D"; hw=w; sw=r; } max_cols[7:0];
+        field { name = "XB_DEPTH"; desc = "input buffer depth in chunks: maximum C * D";    hw=w; sw=r; } xb_depth[19:8];
+    } REG_BNN_LIMITS @0x48;
+
+    reg {
+        name = "BNN Chunks per Neuron";
+        desc = "C = beta / N: chunks of N bits per neuron (beta padded to a multiple of N)";
+        field { hw=r; sw=rw; } value[15:0] = 16'd1;
+    } REG_BNN_CHUNKS @0x4C;
+
+    reg {
+        name = "BNN Neuron Groups";
+        desc = "G = alpha / M: groups of M neurons";
+        field { hw=r; sw=rw; } value[15:0] = 16'd1;
+    } REG_BNN_GROUPS @0x50;
+
+    reg {
+        name = "BNN Input Columns";
+        desc = "D: input columns of the job (at most R, and C * D at most XB_DEPTH)";
+        field { hw=r; sw=rw; } value[15:0] = 16'd1;
+    } REG_BNN_COLS @0x54;
+
+    reg {
+        name = "BNN Weight Block Address";
+        desc = "Address of the weight block (8-byte aligned)";
+        field { hw=r; sw=rw; } value[32];
+    } REG_BNN_WADDR @0x58;
+
+    reg {
+        name = "BNN Input Address";
+        desc = "Address of the inputs (8-byte aligned, in the input SRAM)";
+        field { hw=r; sw=rw; } value[32];
+    } REG_BNN_XADDR @0x5C;
+
+    reg {
+        name = "BNN Control";
+        field {
+            name = "Start";
+            desc = "Write 1: start a layer job. Ignored while REG_BNN_STATUS.busy = 1.";
+            hw=r; sw=w; singlepulse;
+        } start[0:0] = 1'b0;
+    } REG_BNN_CTRL @0x60;
+
+    reg {
+        name = "BNN Status";
+        field { name = "Busy"; desc = "1 while a layer job is running (descriptor generators or core)"; hw=w; sw=r; } busy[0:0];
+        field { name = "Jobs"; desc = "completed layer jobs since reset (wraps)";                       hw=w; sw=r; } jobs[31:16];
+    } REG_BNN_STATUS @0x64;
+};
+
+// peakrdl regblock soc/regs/npu_wrapper_regs.rdl --cpuif axi4-lite-flat -o soc/regs/generated/  (scripts/gen_regs.sh)
+// (the old command line was: peakrdl regblock npu_wrapper_regs.rdl --cpuif axi4-lite -o ./peakrdl/)
+// peakrdl html npu_wrapper_regs.rdl -o ./docs/register_map/
