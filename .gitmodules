@@ -1,0 +1,3 @@
+[submodule "deps/Edge-MPSoC"]
+	path = deps/Edge-MPSoC
+	url = https://github.com/myay/Edge-MPSoC.git
