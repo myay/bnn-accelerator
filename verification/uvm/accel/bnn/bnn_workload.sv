@@ -1,0 +1,185 @@
+// ============================================================================
+// Class: bnn_workload
+// One BNN layer job, used by bnn_job_seq: layer size (C chunks per neuron,
+// G neuron groups, D input columns), where weight block, inputs and result
+// are placed, and the data (weights, thresholds, inputs).
+//
+// randomize() picks size and addresses under the constraints below;
+// post_randomize() generates the data and the memory images (weight block
+// and inputs, each stored once, layout of modules/bnn_core/README.md).
+// set_cfg() must be called before randomize() (sizes depend on M, N, ...).
+// A directed job sets the fields and calls post_randomize() itself.
+// ============================================================================
+typedef enum { BPAT_RANDOM, BPAT_ZERO, BPAT_ONES, BPAT_ALT } bnn_pattern_e;
+typedef enum { THR_MEAN, THR_RANDOM, THR_MIN, THR_MAX, THR_EXACT } bnn_thr_e;
+
+class bnn_workload extends uvm_sequence_item;
+   `uvm_object_utils(bnn_workload)
+
+   localparam bit [31:0] DATA_SRAM  = 32'h1000_0000;
+   localparam bit [31:0] INPUT_SRAM = 32'h1001_0000;
+   localparam bit [31:0] SRAM_SIZE  = 32'h0000_2000;   // 8 KiB physical each
+
+   // hardware configuration (copied from bnn_cfg by set_cfg)
+   int unsigned m = 8, n = 64, tcn = 1, r = 64, xbd = 256;
+   bit		ws = 0, split = 0, xbuf = 0;
+
+   // ---- layer size and placement ----
+   rand int unsigned C;          // chunks of N bits per neuron (beta = C * N)
+   rand int unsigned G;          // neuron groups (alpha = G * M)
+   rand int unsigned D;          // input columns
+   rand bit [31:0]   waddr;      // weight block (data SRAM)
+   rand bit [31:0]   xaddr;      // inputs (input SRAM with split)
+   rand bit [31:0]   dst;        // result (write DMA)
+   rand int unsigned wbytes, xbytes, obytes;   // sizes, fixed by the constraints
+   rand bnn_pattern_e wpat, xpat;
+   rand bnn_thr_e     thr_mode;
+
+   // ---- data and memory images (post_randomize) ----
+   bit [511:0]	 W[][];      // W[a][c]: N bits
+   bit [511:0]	 X[][];      // X[d][c]: N bits
+   int		 T[];        // threshold per neuron (on the popcount)
+   logic [63:0]	 wwords[$];  // weight block, bus words from waddr
+   logic [63:0]	 xwords[$];  // inputs, bus words from xaddr
+
+   // ---- constraints ----
+   constraint c_size {
+      C inside {[1:31]};
+      G inside {[1:8]};
+      ws  -> (D inside {[1:r]} && D <= 64);   // WS: one accumulator per column
+      !ws -> (D inside {[1:64]} && C * n <= 1024);   // OS: input buffer of BETA_MAX bits
+      xbuf -> (C * D <= xbd);                 // input buffer holds the inputs of a job
+      // no 'dist' on C, G, D: the sizes depend on each other (memory), and
+      // the simulator draws the 'dist' range first, which can make the rest
+      // unsatisfiable; coverage shows which sizes the solver produced
+   }
+
+   constraint c_bytes {
+      wbytes == G * (tcn + C * m) * (n / 8);
+      xbytes == C * D * (n / 8);
+      obytes == 8 * ((G * m * D + 63) / 64);
+   }
+
+   // all 8-byte aligned, inside the 8 KiB SRAMs, no overlap
+   constraint c_addr {
+      waddr[2:0] == 0;  xaddr[2:0] == 0;  dst[2:0] == 0;
+      waddr inside {[DATA_SRAM : DATA_SRAM + SRAM_SIZE - 8]};
+      waddr + wbytes <= DATA_SRAM + SRAM_SIZE;
+      if (split) {
+         xaddr inside {[INPUT_SRAM : INPUT_SRAM + SRAM_SIZE - 8]};
+         xaddr + xbytes <= INPUT_SRAM + SRAM_SIZE;
+      } else {
+         xaddr inside {[DATA_SRAM : DATA_SRAM + SRAM_SIZE - 8]};
+         xaddr + xbytes <= DATA_SRAM + SRAM_SIZE;
+         (waddr + wbytes <= xaddr) || (xaddr + xbytes <= waddr);
+      }
+      (dst inside {[DATA_SRAM : DATA_SRAM + SRAM_SIZE - 8]} && dst + obytes <= DATA_SRAM + SRAM_SIZE) ||
+      (split && dst inside {[INPUT_SRAM : INPUT_SRAM + SRAM_SIZE - 8]} && dst + obytes <= INPUT_SRAM + SRAM_SIZE);
+      (waddr + wbytes <= dst) || (dst + obytes <= waddr);
+      (xaddr + xbytes <= dst) || (dst + obytes <= xaddr);
+   }
+
+   constraint c_data {
+      wpat dist { BPAT_RANDOM := 6, BPAT_ZERO := 1, BPAT_ONES := 1, BPAT_ALT := 1 };
+      xpat dist { BPAT_RANDOM := 6, BPAT_ZERO := 1, BPAT_ONES := 1, BPAT_ALT := 1 };
+      thr_mode dist { THR_MEAN := 4, THR_RANDOM := 2, THR_MIN := 1, THR_MAX := 1, THR_EXACT := 2 };
+   }
+
+   function new(string name = "bnn_workload");
+      super.new(name);
+   endfunction
+
+   function void set_cfg(bnn_cfg cfg);
+      m = cfg.M;  n = cfg.N;  tcn = cfg.tc();  r = cfg.R;  xbd = cfg.XB_DEPTH;
+      ws = cfg.WS;  split = cfg.SPLIT;  xbuf = cfg.XBUF;
+   endfunction
+
+   // sizes for directed jobs (randomize() sets them by the constraints)
+   function void set_sizes();
+      wbytes = G * (tcn + C * m) * (n / 8);
+      xbytes = C * D * (n / 8);
+      obytes = 8 * ((G * m * D + 63) / 64);
+   endfunction
+
+   function bit [511:0] mask();
+      return (n == 512) ? '1 : ((512'd1 << n) - 1);
+   endfunction
+
+   function bit [511:0] gen_chunk(bnn_pattern_e p, int unsigned row);
+      bit [511:0] ch;
+      case (p)
+        BPAT_ZERO: ch = '0;
+        BPAT_ONES: ch = '1;
+        BPAT_ALT:  ch = {64{row[0] ? 8'h55 : 8'hAA}};
+        default:   for (int b = 0; b < 512; b += 32) ch[b +: 32] = $urandom;
+      endcase
+      return ch & mask();
+   endfunction
+
+   function int unsigned popcnt(int unsigned a, int unsigned d);
+      int unsigned cnt = 0;
+      for (int unsigned c = 0; c < C; c++) cnt += $countones(~(W[a][c] ^ X[d][c]) & mask());
+      return cnt;
+   endfunction
+
+   function void post_randomize();
+      int unsigned A = G * m, tpc = n / 16;
+      bit [511:0]  ch;
+      set_sizes();
+
+      // data
+      W = new[A];
+      foreach (W[a]) begin
+         W[a] = new[C];
+         foreach (W[a][c]) W[a][c] = gen_chunk(wpat, a);
+      end
+      X = new[D];
+      foreach (X[d]) begin
+         X[d] = new[C];
+         foreach (X[d][c]) X[d][c] = gen_chunk(xpat, d);
+      end
+      T = new[A];
+      foreach (T[a])
+        case (thr_mode)
+          THR_MIN:    T[a] = 0;                         // output 1 unless popcount is 0
+          THR_MAX:    T[a] = C * n;                     // output always 0
+          THR_RANDOM: T[a] = $urandom_range(C * n, 0);
+          // at the decision boundary: popcount == T gives 0, T - 1 gives 1
+          THR_EXACT:  T[a] = int'(popcnt(a, a % D)) - int'(a % 2);
+          default:    T[a] = C * n / 2 - 4 + int'($urandom % 9);   // around the mean
+        endcase
+
+      // weight block: for g: TC threshold chunks, then for c: for i: W[g*M+i][c]
+      wwords.delete();
+      for (int unsigned g = 0; g < G; g++) begin
+         for (int unsigned k = 0; k < tcn; k++) begin
+            ch = '0;
+            for (int unsigned j = 0; j < tpc; j++)
+              if (k * tpc + j < m) ch[j*16 +: 16] = 16'(T[g*m + k*tpc + j]);
+            push_chunk(wwords, ch);
+         end
+         for (int unsigned c = 0; c < C; c++)
+           for (int unsigned i = 0; i < m; i++) push_chunk(wwords, W[g*m + i][c]);
+      end
+      // inputs: WS chunk-major (for c: for d), OS column by column (for d: for c)
+      xwords.delete();
+      if (ws) begin
+         for (int unsigned c = 0; c < C; c++)
+           for (int unsigned d = 0; d < D; d++) push_chunk(xwords, X[d][c]);
+      end else begin
+         for (int unsigned d = 0; d < D; d++)
+           for (int unsigned c = 0; c < C; c++) push_chunk(xwords, X[d][c]);
+      end
+   endfunction
+
+   // one chunk as N/64 bus words, low word first
+   function void push_chunk(ref logic [63:0] q[$], input bit [511:0] ch);
+      for (int unsigned j = 0; j < n / 64; j++) q.push_back(ch[j*64 +: 64]);
+   endfunction
+
+   virtual function string convert2string();
+      return $sformatf("C=%0d G=%0d D=%0d (alpha=%0d beta=%0d) W@0x%08h (%0d B, %s) X@0x%08h (%0d B, %s) out@0x%08h (%0d B) thr=%s",
+                       C, G, D, G * m, C * n, waddr, wbytes, wpat.name(), xaddr, xbytes, xpat.name(),
+                       dst, obytes, thr_mode.name());
+   endfunction
+endclass
