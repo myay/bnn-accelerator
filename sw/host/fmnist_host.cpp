@@ -7,7 +7,8 @@
 //      layer jobs executed by the software model of the accelerator
 //      (sw/bnn/bnn_sw.c) on the weight image of fmnist_convert
 // and compares the 10 outputs of layer 10 and the class of every image, and
-// the two versions of layer 1 (fm_layer1, fm_layer1_fast).
+// the three versions of layer 1 (fm_layer1, fm_layer1_fast, and the
+// first-layer job fm_layer1_acc, which fm_infer uses).
 //
 // Usage:  fmnist_host <data dir> <fmnist_weights.bin> [images [expect.bin]]
 //   expect.bin: the results per image for the firmware check (24 bytes: the
@@ -59,16 +60,20 @@ int main(int argc, char **argv)
    printf("popcount: bnn_popcount64_swar equal to the builtin (10^6 values)\n");
 
    int ok_ref = 0, ok_int = 0, diff = 0, diff1 = 0;
+   uint32_t infer_jobs = 0;
    for (int k = 0; k < n; k++) {
       float pred[10] = {0};
       int16_t out[10];
       predict_NeuralNet(loader.images(k), pred);
-      int cls = fm_infer(&ctx, loader.images(k), out);   // with fm_layer1_fast
+      uint32_t j0 = ctx.jobs;
+      int cls = fm_infer(&ctx, loader.images(k), out);   // layer 1 as a first-layer job
+      infer_jobs += ctx.jobs - j0;
 
-      uint64_t a[196], b[196];                          // both versions of layer 1
+      uint64_t a[196], b[196], c[196];                  // the versions of layer 1
       fm_layer1(loader.images(k), a);
       fm_layer1_fast(loader.images(k), b);
-      for (int p = 0; p < 196; p++) diff1 += (a[p] != b[p]);
+      fm_layer1_acc(&ctx, loader.images(k), c);
+      for (int p = 0; p < 196; p++) diff1 += (a[p] != b[p]) + (a[p] != c[p]);
 
       int ref = 0;
       for (int j = 1; j < 10; j++) if (pred[j] > pred[ref]) ref = j;
@@ -92,10 +97,10 @@ int main(int argc, char **argv)
       ok_int += (cls == loader.labels(k));
    }
    if (fe) fclose(fe);
-   printf("M=%d N=%d: %d images, %u accelerator jobs per image\n", FM_M, FM_N, n, ctx.jobs / (n ? n : 1));
+   printf("M=%d N=%d: %d images, %u accelerator jobs per image\n", FM_M, FM_N, n, infer_jobs / (n ? n : 1));
    printf("accuracy: original %.2f %%, integer %.2f %%\n", 100.0 * ok_ref / n, 100.0 * ok_int / n);
-   if (diff1) { printf("FAIL: fm_layer1_fast differs from fm_layer1 in %d pixel words\n", diff1); return 1; }
-   printf("layer 1: fm_layer1_fast equal to fm_layer1 on all images\n");
+   if (diff1) { printf("FAIL: fm_layer1_fast or fm_layer1_acc differ from fm_layer1 in %d pixel words\n", diff1); return 1; }
+   printf("layer 1: fm_layer1_fast and fm_layer1_acc (first-layer job) equal to fm_layer1 on all images\n");
    if (diff) { printf("FAIL: %d image(s) with different outputs\n", diff); return 1; }
    printf("PASS: all outputs of layer 10 equal (bit-exact)\n");
    return 0;

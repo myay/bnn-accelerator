@@ -9,6 +9,12 @@
 // and inputs, each stored once, layout of modules/bnn_core/README.md).
 // set_cfg() must be called before randomize() (sizes depend on M, N, ...).
 // A directed job sets the fields and calls post_randomize() itself.
+//
+// First-layer job (l1 = 1, bnn_l1): image LW x LH (8-bit pixels), LCH
+// channels with 9 weights (+1/-1) and a 16-bit threshold each, 2x2 max-pool
+// if lpool. wpat selects the weights, xpat the pixels (ZERO: 0, ONES: 255,
+// ALT: 0/255 checkerboard), thr_mode the thresholds. A test sets l1_pct (the
+// percentage of first-layer jobs among random jobs) or l1 for a directed job.
 // ============================================================================
 typedef enum { BPAT_RANDOM, BPAT_ZERO, BPAT_ONES, BPAT_ALT } bnn_pattern_e;
 typedef enum { THR_MEAN, THR_RANDOM, THR_MIN, THR_MAX, THR_EXACT } bnn_thr_e;
@@ -36,6 +42,15 @@ class bnn_workload extends uvm_sequence_item;
    rand bnn_pattern_e wpat, xpat;
    rand bnn_thr_e     thr_mode;
 
+   // ---- first-layer job ----
+   int unsigned       l1_pct = 0;   // random jobs: percentage of first-layer jobs
+   bit                l1 = 0;       // this job is a first-layer job
+   rand int unsigned  LW, LH, LCH;  // image width, height, channels
+   rand bit           lpool;        // 2x2 max-pool
+   bit [8:0]          LWGT[];       // weights per channel (bit k = position k, 1 = +1)
+   int                LT[];         // thresholds per channel
+   byte unsigned      IMG[];        // pixels, row by row
+
    // ---- data and memory images (post_randomize) ----
    bit [511:0]	 W[][];      // W[a][c]: N bits
    bit [511:0]	 X[][];      // X[d][c]: N bits
@@ -56,9 +71,22 @@ class bnn_workload extends uvm_sequence_item;
    }
 
    constraint c_bytes {
-      wbytes == G * (tcn + C * m) * (n / 8);
-      xbytes == C * D * (n / 8);
-      obytes == 8 * ((G * m * D + 63) / 64);
+      if (l1) {
+         wbytes == 8 * ((LCH + 1) / 2);
+         xbytes == 8 * ((LW * LH + 7) / 8);
+         obytes == 8 * (lpool ? (LW / 2) * (LH / 2) : LW * LH);
+      } else {
+         wbytes == G * (tcn + C * m) * (n / 8);
+         xbytes == C * D * (n / 8);
+         obytes == 8 * ((G * m * D + 63) / 64);
+      }
+   }
+
+   constraint c_l1 {
+      LW  inside {[1:bnn_cfg::L1_W_MAX]};
+      LH  inside {[1:bnn_cfg::L1_H_MAX]};
+      LCH inside {[1:bnn_cfg::L1_CH_MAX]};
+      lpool -> (LW >= 2 && LH >= 2);
    }
 
    // run time of a random job: weight block at most WBLK_MAX bytes (the data
@@ -95,6 +123,10 @@ class bnn_workload extends uvm_sequence_item;
       super.new(name);
    endfunction
 
+   function void pre_randomize();
+      l1 = ($urandom % 100) < l1_pct;
+   endfunction
+
    function void set_cfg(bnn_cfg cfg);
       m = cfg.M;  n = cfg.N;  tcn = cfg.tc();  r = cfg.R;  xbd = cfg.XB_DEPTH;
       ws = cfg.WS;  split = cfg.SPLIT;  xbuf = cfg.XBUF;
@@ -102,9 +134,15 @@ class bnn_workload extends uvm_sequence_item;
 
    // sizes for directed jobs (randomize() sets them by the constraints)
    function void set_sizes();
-      wbytes = G * (tcn + C * m) * (n / 8);
-      xbytes = C * D * (n / 8);
-      obytes = 8 * ((G * m * D + 63) / 64);
+      if (l1) begin
+         wbytes = 8 * ((LCH + 1) / 2);
+         xbytes = 8 * ((LW * LH + 7) / 8);
+         obytes = 8 * (lpool ? (LW / 2) * (LH / 2) : LW * LH);
+      end else begin
+         wbytes = G * (tcn + C * m) * (n / 8);
+         xbytes = C * D * (n / 8);
+         obytes = 8 * ((G * m * D + 63) / 64);
+      end
    endfunction
 
    function bit [511:0] mask();
@@ -128,10 +166,76 @@ class bnn_workload extends uvm_sequence_item;
       return cnt;
    endfunction
 
+   // first layer: maximum of the 3x3 sums of channel c over output pixel o
+   function int l1_value(int unsigned c, int unsigned o);
+      int unsigned wo = lpool ? LW / 2 : LW;
+      int best = -100000;
+      for (int unsigned q = 0; q < (lpool ? 4 : 1); q++) begin
+         int y = lpool ? 2 * (o / wo) + q / 2 : o / wo;
+         int x = lpool ? 2 * (o % wo) + q % 2 : o % wo;
+         int s = 0;
+         for (int k = 0; k < 9; k++) begin
+            int iy = y + k / 3 - 1, ix = x + k % 3 - 1;
+            if (iy >= 0 && iy < int'(LH) && ix >= 0 && ix < int'(LW))
+              s += LWGT[c][k] ? int'(IMG[iy * LW + ix]) : -int'(IMG[iy * LW + ix]);
+         end
+         if (s > best) best = s;
+      end
+      return best;
+   endfunction
+
+   function void build_l1();
+      int unsigned no = lpool ? (LW / 2) * (LH / 2) : LW * LH;
+      logic [63:0] v;
+      IMG = new[LW * LH];
+      foreach (IMG[p])
+        case (xpat)
+          BPAT_ZERO: IMG[p] = 0;
+          BPAT_ONES: IMG[p] = 255;
+          BPAT_ALT:  IMG[p] = (((p / LW) + (p % LW)) % 2) ? 255 : 0;
+          default:   IMG[p] = 8'($urandom);
+        endcase
+      LWGT = new[LCH];
+      foreach (LWGT[c])
+        case (wpat)
+          BPAT_ZERO: LWGT[c] = 9'h000;
+          BPAT_ONES: LWGT[c] = 9'h1FF;
+          BPAT_ALT:  LWGT[c] = c[0] ? 9'h155 : 9'h0AA;
+          default:   LWGT[c] = 9'($urandom);
+        endcase
+      LT = new[LCH];
+      foreach (LT[c])
+        case (thr_mode)
+          THR_MIN:    LT[c] = -32768;                          // output always 1
+          THR_MAX:    LT[c] = 32767;                           // output always 0
+          THR_RANDOM: LT[c] = int'($urandom % 4591) - 2295;   // full range of a sum
+          // at the decision boundary: value == T gives 0, T - 1 gives 1
+          THR_EXACT:  LT[c] = l1_value(c, c % no) - int'(c % 2);
+          default:    LT[c] = int'($urandom % 601) - 300;
+        endcase
+      // parameters: {T[15:0], 7'b0, w[8:0]} per channel, two per word
+      wwords.delete();
+      for (int unsigned j = 0; j < (LCH + 1) / 2; j++) begin
+         v = '0;
+         for (int unsigned h = 0; h < 2; h++)
+           if (2 * j + h < LCH) v[32*h +: 32] = {16'(LT[2*j + h]), 7'b0, LWGT[2*j + h]};
+         wwords.push_back(v);
+      end
+      // image: 8 pixels per word, pixel 8j+b in byte b, the tail is 0
+      xwords.delete();
+      for (int unsigned j = 0; j < (LW * LH + 7) / 8; j++) begin
+         v = '0;
+         for (int unsigned b = 0; b < 8; b++)
+           if (8 * j + b < LW * LH) v[8*b +: 8] = IMG[8 * j + b];
+         xwords.push_back(v);
+      end
+   endfunction
+
    function void post_randomize();
       int unsigned A = G * m, tpc = n / 16;
       bit [511:0]  ch;
       set_sizes();
+      if (l1) begin build_l1(); return; end
 
       // data
       W = new[A];
@@ -184,6 +288,11 @@ class bnn_workload extends uvm_sequence_item;
    endfunction
 
    virtual function string convert2string();
+      string ps = lpool ? ", pool" : "";      // (a string: no padding of the shorter literal)
+      if (l1)
+        return $sformatf("first layer %0dx%0d, %0d channels%s, P@0x%08h (%0d B, %s) image@0x%08h (%0d B, %s) out@0x%08h (%0d B) thr=%s",
+                         LW, LH, LCH, ps, waddr, wbytes, wpat.name(), xaddr, xbytes,
+                         xpat.name(), dst, obytes, thr_mode.name());
       return $sformatf("C=%0d G=%0d D=%0d (alpha=%0d beta=%0d) W@0x%08h (%0d B, %s) X@0x%08h (%0d B, %s) out@0x%08h (%0d B) thr=%s",
                        C, G, D, G * m, C * n, waddr, wbytes, wpat.name(), xaddr, xbytes, xpat.name(),
                        dst, obytes, thr_mode.name());

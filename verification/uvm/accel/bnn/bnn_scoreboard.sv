@@ -11,13 +11,17 @@
 //     job; inputs once per group, or once per job with the input buffer
 //     (XBUF), i.e. the traffic of the paper's model
 // The words of both ranges (weight block, then inputs) are the input of
-// bnn_ref_model. Write side and comparison: unchanged from npu_scoreboard.
+// bnn_ref_model. First-layer job (REG_BNN_MODE.mode = 1): parameters at
+// WADDR (ceil(channels/2) words) and image at XADDR (ceil(width*height/8)
+// words), each read exactly once.
+// Write side and comparison: unchanged from npu_scoreboard.
 // ============================================================================
 class bnn_scoreboard extends npu_scoreboard;
    `uvm_component_utils(bnn_scoreboard)
 
    localparam bit [15:0] REG_C = bnn_cfg::REG_C, REG_G = bnn_cfg::REG_G, REG_D = bnn_cfg::REG_D;
    localparam bit [15:0] REG_WADDR = bnn_cfg::REG_WADDR, REG_XADDR = bnn_cfg::REG_XADDR;
+   localparam bit [15:0] REG_MODE = bnn_cfg::REG_MODE, REG_L1_SIZE = bnn_cfg::REG_L1_SIZE;
 
    bnn_cfg cfg;
 
@@ -36,6 +40,7 @@ class bnn_scoreboard extends npu_scoreboard;
       npu_words_t  in_words;
       int unsigned C, G, D, nw, nx, beats = 0, exp_beats;
       bit [31:0]   waddr, xaddr;
+      bit          l1 = job.regs.exists(REG_MODE) && job.regs[REG_MODE][0];
 
       if (!(job.regs.exists(REG_C) && job.regs.exists(REG_G) && job.regs.exists(REG_D) &&
             job.regs.exists(REG_WADDR) && job.regs.exists(REG_XADDR))) begin
@@ -46,6 +51,16 @@ class bnn_scoreboard extends npu_scoreboard;
       waddr = job.regs[REG_WADDR];  xaddr = job.regs[REG_XADDR];
       nw = cfg.wchunks(C, G) * cfg.wpc();             // words of the weight block
       nx = cfg.xchunks(C, D) * cfg.wpc();             // words of the inputs
+      if (l1) begin
+         logic [31:0] sz;
+         if (!job.regs.exists(REG_L1_SIZE)) begin
+            fail("first-layer job started before REG_BNN_L1_SIZE was written");
+            return in_words;
+         end
+         sz = job.regs[REG_L1_SIZE];
+         nw = cfg.l1_pwords(bnn_cfg::l1_ch(sz));                         // parameters
+         nx = cfg.l1_xwords(bnn_cfg::l1_w(sz), bnn_cfg::l1_h(sz));       // image
+      end
 
       foreach (job.rd[k]) begin
          axi_mon_item t = job.rd[k];
@@ -76,8 +91,9 @@ class bnn_scoreboard extends npu_scoreboard;
 
       // traffic of the dataflow (WS: weights once, inputs per group or once with XBUF;
       // OS without weight buffer: inputs once, weight block per column)
-      if (cfg.WS) exp_beats = nw + (cfg.XBUF ? 1 : G) * nx;
-      else        exp_beats = nx + D * nw;
+      if (l1)          exp_beats = nw + nx;     // first layer: each word once
+      else if (cfg.WS) exp_beats = nw + (cfg.XBUF ? 1 : G) * nx;
+      else             exp_beats = nx + D * nw;
       if (beats != exp_beats)
         fail($sformatf("%0d read beats, the dataflow needs %0d (weights %0d words, inputs %0d words)",
                        beats, exp_beats, nw, nx));

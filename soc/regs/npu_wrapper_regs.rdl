@@ -128,6 +128,9 @@ addrmap npu_wrapper_regs {
     // set C, G, D; program and start the write DMA (REG_WDMA_ADDR, _LEN =
     // output bytes, _CTRL); then write REG_BNN_CTRL.start. The job is complete
     // when REG_WDMA_STATUS.done = 1 (interrupt with REG_IRQ_EN.done).
+    // A first-layer job (REG_BNN_MODE.mode = 1, bnn_l1): parameters at
+    // REG_BNN_WADDR, image at REG_BNN_XADDR, size in REG_BNN_L1_SIZE; the
+    // write DMA gets one 64-bit word per output pixel.
     // ========================================================================
     reg {
         name = "BNN Identification";
@@ -142,6 +145,7 @@ addrmap npu_wrapper_regs {
         desc = "Synthesis parameters of the accelerator.";
         field { name = "M"; desc = "computing units (neurons per group)";             hw=w; sw=r; } m[7:0];
         field { name = "N"; desc = "XNOR gates per unit (bits per chunk)";            hw=w; sw=r; } n[19:8];
+        field { name = "L1 Max Width"; desc = "first-layer unit: maximum image width (0: no first-layer unit)"; hw=w; sw=r; } l1_wmax[27:20];
     } REG_BNN_CONFIG @0x44;
 
     reg {
@@ -195,6 +199,29 @@ addrmap npu_wrapper_regs {
         field { name = "Busy"; desc = "1 while a layer job is running (descriptor generators or core)"; hw=w; sw=r; } busy[0:0];
         field { name = "Jobs"; desc = "completed layer jobs since reset (wraps)";                       hw=w; sw=r; } jobs[31:16];
     } REG_BNN_STATUS @0x64;
+
+    reg {
+        name = "BNN Job Mode";
+        desc = "Kind of the next job, latched at REG_BNN_CTRL.start.";
+        field {
+            name = "Mode";
+            desc = "0: layer job of the core (C, G, D); 1: first-layer job (REG_BNN_L1_SIZE).";
+            hw=r; sw=rw;
+        } mode[0:0] = 1'b0;
+        field {
+            name = "Pool";
+            desc = "First-layer job: 1 = 2x2 max-pool before the threshold (one output word per 2x2 window; an odd last row or column is dropped).";
+            hw=r; sw=rw;
+        } pool[1:1] = 1'b0;
+    } REG_BNN_MODE @0x68;
+
+    reg {
+        name = "BNN First-Layer Size";
+        desc = "First-layer job: 3x3 convolution (stride 1, zero border) of an 8-bit image with +-1 weights, threshold per channel. Parameters: 32 bits per channel ({T[15:0], 7'b0, w[8:0]}, two channels per 64-bit word), image: pixels row by row, 8 per word.";
+        field { name = "Width";    desc = "image width, 1 .. REG_BNN_CONFIG.l1_wmax (pool: >= 2)"; hw=r; sw=rw; } width[5:0] = 6'd28;
+        field { name = "Height";   desc = "image height, 1 .. 1023 (pool: >= 2)";                  hw=r; sw=rw; } height[17:8] = 10'd28;
+        field { name = "Channels"; desc = "output channels, 1 .. 64 (bit c of an output word = channel c)"; hw=r; sw=rw; } chan[30:24] = 7'd64;
+    } REG_BNN_L1_SIZE @0x6C;
 };
 
 // peakrdl regblock soc/regs/npu_wrapper_regs.rdl --cpuif axi4-lite-flat -o soc/regs/generated/  (scripts/gen_regs.sh)

@@ -9,6 +9,10 @@
 //                block across 4 KiB
 //   bnn_xbuf_cg  (input buffer only): fill C*D of the input buffer
 //   bnn_split_cg (split SRAMs only):  SRAM of the result
+//   bnn_l1_cg    (first-layer jobs):  pooling, width, height, channels,
+//                result all 0 / all 1 / mixed, job kind of the previous job
+// Core jobs sample bnn_job_cg (and the feature groups), first-layer jobs
+// bnn_l1_cg.
 // A covergroup of a feature the build does not have is not sampled, and
 // cov_report.py does not count it. Replaces npu_coverage in the BNN tests
 // (factory override); its DMA-level covergroup is not sampled either.
@@ -17,11 +21,58 @@ class bnn_coverage extends npu_coverage;
    `uvm_component_utils(bnn_coverage)
 
    localparam bit [15:0] REG_C = bnn_cfg::REG_C, REG_G = bnn_cfg::REG_G, REG_D = bnn_cfg::REG_D, REG_WADDR = bnn_cfg::REG_WADDR;
+   localparam bit [15:0] REG_MODE = bnn_cfg::REG_MODE, REG_L1_SIZE = bnn_cfg::REG_L1_SIZE;
 
    bnn_cfg      cfg;
    int unsigned	C, G, D, cmax, dmax, xbd, out_kind, out_partial, dst_sram, w_4k;
    // classes relative to the limits of the configuration (set in write())
    int unsigned	c_cls, d_cls, x_cls;
+   // first-layer job
+   int unsigned	l_pool, l_w, l_h, l_ch, l_out, l_prev, l_pw;
+   int unsigned	prev_l1 = 2;           // kind of the previous job (2: none yet)
+
+   covergroup bnn_l1_cg;
+      cp_pool: coverpoint l_pool {
+         bins no_pool = {0};
+         bins pool    = {1};
+      }
+      cp_w: coverpoint l_w {
+         bins one    = {1};                  // (without pooling)
+         bins narrow = {[2:7]};
+         bins mid    = {[8:31]};
+         bins max    = {bnn_cfg::L1_W_MAX};  // full row buffer
+      }
+      cp_h: coverpoint l_h {
+         bins one    = {1};
+         bins low    = {[2:7]};
+         bins tall   = {[8:bnn_cfg::L1_H_MAX]};
+      }
+      cp_ch: coverpoint l_ch {
+         bins one    = {1};
+         bins mid    = {[2:63]};
+         bins max    = {bnn_cfg::L1_CH_MAX};
+      }
+      cp_out: coverpoint l_out {
+         bins all_zero = {0};
+         bins all_one  = {1};
+         bins mixed    = {2};
+      }
+      cp_prev: coverpoint l_prev {           // switch of the job kind
+         bins after_core  = {0};
+         bins after_first = {1};
+      }
+      // pooling x width as one coverpoint (pool needs width >= 2; Verilator
+      // does not apply ignore_bins in a cross)
+      cp_pool_w: coverpoint l_pw {
+         bins no_pool_one    = {0};
+         bins no_pool_narrow = {1};
+         bins no_pool_mid    = {2};
+         bins no_pool_max    = {3};
+         bins pool_narrow    = {5};
+         bins pool_mid       = {6};
+         bins pool_max       = {7};
+      }
+   endgroup
 
    covergroup bnn_job_cg;
       cp_C: coverpoint c_cls {
@@ -75,6 +126,7 @@ class bnn_coverage extends npu_coverage;
       bnn_job_cg   = new();
       bnn_xbuf_cg  = new();
       bnn_split_cg = new();
+      bnn_l1_cg    = new();
    endfunction
 
    virtual function void build_phase(uvm_phase phase);
@@ -84,9 +136,34 @@ class bnn_coverage extends npu_coverage;
       cmax = cfg.cmax();  dmax = cfg.dmax();  xbd = cfg.XB_DEPTH;
    endfunction
 
+   // first-layer job: one word per output pixel, bits 0 .. channels-1
+   function void sample_l1(npu_job t);
+      logic [31:0] sz = t.regs[REG_L1_SIZE];
+      int unsigned ones = 0, nbits;
+      l_pool = t.regs[REG_MODE][1];
+      l_w = bnn_cfg::l1_w(sz);  l_h = bnn_cfg::l1_h(sz);  l_ch = bnn_cfg::l1_ch(sz);
+      nbits = cfg.l1_owords(l_w, l_h, l_pool) * l_ch;
+      l_pw  = 4 * l_pool + ((l_w == 1) ? 0 : (l_w < 8) ? 1 : (l_w < bnn_cfg::L1_W_MAX) ? 2 : 3);
+      foreach (t.wr[b])
+        foreach (t.wr[b].data[i])
+          for (int j = 0; j < 64; j++)
+            if (j < l_ch && t.wr[b].data[i][j]) ones++;
+      l_out = (ones == 0) ? 0 : (ones == nbits) ? 1 : 2;
+      bnn_l1_cg.sample();
+   endfunction
+
    virtual function void write(npu_job t);
       int unsigned nbits, ones = 0, k;
       bit [31:0]   waddr;
+      bit          l1 = t.regs.exists(REG_MODE) && t.regs[REG_MODE][0];
+      if (l1) begin
+         l_prev = (prev_l1 == 2) ? 0 : prev_l1;      // the first job follows reset (core mode)
+         sample_l1(t);
+         prev_l1 = 1;
+         n_jobs++;
+         return;
+      end
+      prev_l1 = 0;
       C = t.regs[REG_C][15:0];  G = t.regs[REG_G][15:0];  D = t.regs[REG_D][15:0];
       c_cls       = (C == 1) ? 0 : (C >= cmax) ? 2 : 1;
       d_cls       = (D == 1) ? 0 : (D >= dmax) ? 3 : (D <= 16) ? 1 : 2;

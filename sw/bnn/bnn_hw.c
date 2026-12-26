@@ -26,20 +26,30 @@ int bnn_hw_init(bnn_hw_info_t *info)
    info->N        = F(cfg, REG_BNN_CONFIG, N);
    info->max_cols = F(lim, REG_BNN_LIMITS, MAX_COLS);
    info->xb_depth = F(lim, REG_BNN_LIMITS, XB_DEPTH);
+   info->l1_wmax  = F(cfg, REG_BNN_CONFIG, L1_WMAX);
    if (info->id != 0x424E || info->M == 0) return -1;
    bnn_m = info->M;
    return 0;
 }
 
+#define V(r, f, v)  (((uint32_t)(v) << NPU_WRAPPER_REGS__##r##__##f##_bp) & NPU_WRAPPER_REGS__##r##__##f##_bm)
+
 void bnn_hw_start(const bnn_job_t *job)
 {
-   R(REG_BNN_CHUNKS) = job->C;
-   R(REG_BNN_GROUPS) = job->G;
-   R(REG_BNN_COLS)   = job->D;
+   R(REG_BNN_MODE) = V(REG_BNN_MODE, MODE, job->l1) | V(REG_BNN_MODE, POOL, job->l1 && job->pool);
+   if (job->l1) {
+      R(REG_BNN_L1_SIZE) = V(REG_BNN_L1_SIZE, WIDTH, job->W) | V(REG_BNN_L1_SIZE, HEIGHT, job->H) |
+                           V(REG_BNN_L1_SIZE, CHAN, job->CH);
+   } else {
+      R(REG_BNN_CHUNKS) = job->C;
+      R(REG_BNN_GROUPS) = job->G;
+      R(REG_BNN_COLS)   = job->D;
+   }
    R(REG_BNN_WADDR)  = (uint32_t)(uintptr_t)job->w;
    R(REG_BNN_XADDR)  = (uint32_t)(uintptr_t)job->x;
    R(REG_WDMA_ADDR)  = (uint32_t)(uintptr_t)job->out;
-   R(REG_WDMA_LEN)   = 8 * bnn_owords(bnn_m, job->G, job->D);
+   R(REG_WDMA_LEN)   = 8 * (job->l1 ? bnn_l1_owords(job->W, job->H, job->pool)
+                                    : bnn_owords(bnn_m, job->G, job->D));
    R(REG_WDMA_CTRL)  = 1;
    R(REG_BNN_CTRL)   = 1;
 }

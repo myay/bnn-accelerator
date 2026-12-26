@@ -2,8 +2,9 @@
  * fmnist_rtos - Fashion-MNIST inference as a FreeRTOS task (PicoRV32)
  *
  *   infer       for each test image in the Data SRAM (fmnist_layout.h): the
- *               integer network (sw/fmnist), layers 4 and 8 as jobs on the
- *               BNN accelerator; the task sleeps during a job until the NPU
+ *               integer network (sw/fmnist), layers 1, 4 and 8 as jobs on
+ *               the BNN accelerator (layer 1 on its first-layer unit); the
+ *               task sleeps during a job until the NPU
  *               interrupt (task notification from the interrupt handler).
  *               Checks the 10 outputs of every image against the host
  *               (expected results in the data image), counts the cycles of
@@ -15,8 +16,8 @@
  * cycles the inference task slept in jobs (CPU free for other tasks).
  *
  * Build options (for the comparisons):
- *   FM_CPU_ONLY  the jobs are executed by the CPU (bnn_job_sw, bit-exact
- *                model of the core)
+ *   FM_CPU_ONLY  everything on the CPU: layer 1 by fm_layer1_fast, the jobs
+ *                of layers 4 and 8 by bnn_job_sw (bit-exact model of the core)
  *   FM_POLL      the task waits for a job by polling REG_WDMA_STATUS instead
  *                of sleeping until the interrupt (no context switch; the
  *                background task gets no time)
@@ -120,11 +121,12 @@ static void vInfer(void *pv)
    static bnn_cfg_t cfg = { FM_M, FM_N };
    ctx.run = bnn_job_sw;
    ctx.user = &cfg;
-   con_printf("fmnist_rtos: %u image(s), M=%u N=%u, layers 4 and 8 on the CPU (FM_CPU_ONLY)\n", n, FM_M, FM_N);
+   con_printf("fmnist_rtos: %u image(s), M=%u N=%u, all layers on the CPU (FM_CPU_ONLY)\n", n, FM_M, FM_N);
 #else
    bnn_hw_info_t info;
    if (bnn_hw_init(&info) != 0) prvFail(0xB1, "no BNN accelerator (REG_BNN_ID)");
-   if (info.M != FM_M || info.N != FM_N || info.max_cols < FM_R || info.xb_depth < FM_XB_DEPTH)
+   if (info.M != FM_M || info.N != FM_N || info.max_cols < FM_R || info.xb_depth < FM_XB_DEPTH ||
+       info.l1_wmax < 28)
       prvFail(0xB1, "the accelerator does not match the weight image (REG_BNN_CONFIG, REG_BNN_LIMITS)");
 #ifdef FM_POLL
    ctx.run = bnn_job_hw_poll;
@@ -146,7 +148,11 @@ static void vInfer(void *pv)
       int cls, same = 1;
 
       in[0] = rdinstret(); t[0] = rdcycle();
+#ifdef FM_CPU_ONLY
       fm_layer1_fast(img, l3);   t[1] = rdcycle(); in[1] = rdinstret();
+#else
+      fm_layer1_acc(&ctx, img, l3); t[1] = rdcycle(); in[1] = rdinstret();
+#endif
       fm_layer4(&ctx, l3, l4);   t[2] = rdcycle(); in[2] = rdinstret();
       fm_pool(l4, l6);           t[3] = rdcycle(); in[3] = rdinstret();
       fm_layer8(&ctx, l6, l9);   t[4] = rdcycle(); in[4] = rdinstret();

@@ -1,8 +1,9 @@
 // ============================================================================
 // Module: bnn_accel
 // Top level of the BNN accelerator: bnn_core with the two read-DMA
-// descriptor generators, in the fixed configuration of this IP. Only the
-// number of computing units M and the XNOR gates per unit N are parameters:
+// descriptor generators, and the first-layer unit bnn_l1, in the fixed
+// configuration of this IP. Only the number of computing units M and the XNOR
+// gates per unit N are parameters (M is also the number of lanes of bnn_l1):
 //
 //   fixed                          value  meaning
 //   DATAFLOW                       1      weight stationary (WS)
@@ -12,6 +13,14 @@
 //   R                              64     accumulators per unit (columns/job)
 //   PC_PIPE                        2      popcount: register every 2 levels
 //   ACC_W                          16     signed accumulator width
+//   L1_W_MAX                       32     bnn_l1: maximum image width
+//
+// Two kinds of job, selected by cfg_mode_i at the start (latched for the job):
+//   mode 0: layer job of bnn_core (below)
+//   mode 1: first-layer job of bnn_l1: 3x3 conv of an 8-bit image with +-1
+//           weights, optional 2x2 max-pool, threshold (see bnn_l1.sv); its
+//           parameters come from w_addr_i, the image from x_addr_i, over the
+//           same read DMAs and the same output stream
 //
 // A layer job: out[a][d] = popcount(XNOR(W[a], X[d])) > T[a] for all
 // neurons a (G groups of M) and input columns d (D), with C chunks of N bits
@@ -31,7 +40,12 @@ module bnn_accel #(
    input  logic        rst_ni,
 
    // job configuration (registers of the integrating wrapper)
-   input  logic        start_i,       // one-cycle pulse: start a layer job
+   input  logic        start_i,       // one-cycle pulse: start a job
+   input  logic        cfg_mode_i,    // 0: layer job (core), 1: first-layer job (bnn_l1)
+   input  logic        cfg_pool_i,    // first-layer job: 2x2 max-pool
+   input  logic [5:0]  cfg_l1_width_i,   // first-layer job: image width
+   input  logic [9:0]  cfg_l1_height_i,  // first-layer job: image height
+   input  logic [6:0]  cfg_l1_chan_i,    // first-layer job: channels
    input  logic [15:0] cfg_chunks_i,  // C
    input  logic [15:0] cfg_groups_i,  // G
    input  logic [15:0] cfg_cols_i,    // D
@@ -78,6 +92,7 @@ module bnn_accel #(
    localparam int unsigned R        = 64;
    localparam int unsigned PC_PIPE  = 2;
    localparam int unsigned ACC_W    = 16;
+   localparam int unsigned L1_W_MAX = 32;
 
    initial begin
       if (!(M inside {1, 2, 4, 8, 16, 32, 64}))
@@ -87,6 +102,29 @@ module bnn_accel #(
    end
 
    logic core_busy, gen_w_busy, gen_x_busy;
+
+   // job kind, latched at the start (the streams of the idle unit are off)
+   logic mode_q, busy;
+   always_ff @(posedge clk_i or negedge rst_ni)
+     if (!rst_ni)                mode_q <= 1'b0;
+     else if (start_i && !busy)  mode_q <= cfg_mode_i;
+
+   logic core_start, l1_start;
+   assign core_start = start_i && !busy && !cfg_mode_i;
+   assign l1_start   = start_i && !busy &&  cfg_mode_i;
+
+   // core side
+   logic [31:0] c_dw_addr, c_dx_addr;
+   logic [19:0] c_dw_len, c_dx_len;
+   logic        c_dw_valid, c_dx_valid, c_s_ready, c_sx_ready;
+   logic [63:0] c_m_data;
+   logic        c_m_valid, c_m_last, c_done;
+   // first-layer side
+   logic [31:0] l_dw_addr, l_dx_addr;
+   logic [19:0] l_dw_len, l_dx_len;
+   logic        l_dw_valid, l_dx_valid, l_s_ready, l_sx_ready;
+   logic [63:0] l_m_data;
+   logic        l_m_valid, l_m_last, l_done, l1_busy, l1_desc_busy;
 
    bnn_core #(
       .M        ( M        ),
@@ -106,17 +144,17 @@ module bnn_accel #(
       .cfg_groups_i ( cfg_groups_i ),
       .cfg_cols_i   ( cfg_cols_i   ),
       .s_data_i     ( s_data_i     ),
-      .s_valid_i    ( s_valid_i    ),
-      .s_ready_o    ( s_ready_o    ),
+      .s_valid_i    ( s_valid_i  && !mode_q ),
+      .s_ready_o    ( c_s_ready    ),
       .sx_data_i    ( sx_data_i    ),
-      .sx_valid_i   ( sx_valid_i   ),
-      .sx_ready_o   ( sx_ready_o   ),
-      .m_data_o     ( m_data_o     ),
-      .m_valid_o    ( m_valid_o    ),
-      .m_ready_i    ( m_ready_i    ),
-      .m_last_o     ( m_last_o     ),
+      .sx_valid_i   ( sx_valid_i && !mode_q ),
+      .sx_ready_o   ( c_sx_ready   ),
+      .m_data_o     ( c_m_data     ),
+      .m_valid_o    ( c_m_valid    ),
+      .m_ready_i    ( m_ready_i  && !mode_q ),
+      .m_last_o     ( c_m_last     ),
       .busy_o       ( core_busy    ),
-      .done_o       ( done_o       )
+      .done_o       ( c_done       )
    );
 
    // weights: thresholds and weights of every group
@@ -129,15 +167,15 @@ module bnn_accel #(
    ) i_desc_gen_w (
       .clk_i        ( clk_i          ),
       .rst_ni       ( rst_ni         ),
-      .start_i      ( start_i        ),
+      .start_i      ( core_start     ),
       .cfg_chunks_i ( cfg_chunks_i   ),
       .cfg_groups_i ( cfg_groups_i   ),
       .cfg_cols_i   ( cfg_cols_i     ),
       .w_addr_i     ( w_addr_i       ),
       .x_addr_i     ( x_addr_i       ),
-      .desc_addr_o  ( desc_w_addr_o  ),
-      .desc_len_o   ( desc_w_len_o   ),
-      .desc_valid_o ( desc_w_valid_o ),
+      .desc_addr_o  ( c_dw_addr      ),
+      .desc_len_o   ( c_dw_len       ),
+      .desc_valid_o ( c_dw_valid     ),
       .desc_ready_i ( desc_w_ready_i ),
       .busy_o       ( gen_w_busy     )
    );
@@ -152,20 +190,74 @@ module bnn_accel #(
    ) i_desc_gen_x (
       .clk_i        ( clk_i          ),
       .rst_ni       ( rst_ni         ),
-      .start_i      ( start_i        ),
+      .start_i      ( core_start     ),
       .cfg_chunks_i ( cfg_chunks_i   ),
       .cfg_groups_i ( cfg_groups_i   ),
       .cfg_cols_i   ( cfg_cols_i     ),
       .w_addr_i     ( w_addr_i       ),
       .x_addr_i     ( x_addr_i       ),
-      .desc_addr_o  ( desc_x_addr_o  ),
-      .desc_len_o   ( desc_x_len_o   ),
-      .desc_valid_o ( desc_x_valid_o ),
+      .desc_addr_o  ( c_dx_addr      ),
+      .desc_len_o   ( c_dx_len       ),
+      .desc_valid_o ( c_dx_valid     ),
       .desc_ready_i ( desc_x_ready_i ),
       .busy_o       ( gen_x_busy     )
    );
 
-   assign busy_o      = core_busy || gen_w_busy || gen_x_busy;
-   assign desc_busy_o = gen_w_busy || gen_x_busy;
+   // first-layer unit
+   bnn_l1 #(
+      .M     ( M        ),
+      .W_MAX ( L1_W_MAX )
+   ) i_bnn_l1 (
+      .clk_i          ( clk_i           ),
+      .rst_ni         ( rst_ni          ),
+      .start_i        ( l1_start        ),
+      .cfg_width_i    ( cfg_l1_width_i  ),
+      .cfg_height_i   ( cfg_l1_height_i ),
+      .cfg_chan_i     ( cfg_l1_chan_i   ),
+      .cfg_pool_i     ( cfg_pool_i      ),
+      .p_addr_i       ( w_addr_i        ),
+      .x_addr_i       ( x_addr_i        ),
+      .desc_p_addr_o  ( l_dw_addr       ),
+      .desc_p_len_o   ( l_dw_len        ),
+      .desc_p_valid_o ( l_dw_valid      ),
+      .desc_p_ready_i ( desc_w_ready_i  ),
+      .desc_x_addr_o  ( l_dx_addr       ),
+      .desc_x_len_o   ( l_dx_len        ),
+      .desc_x_valid_o ( l_dx_valid      ),
+      .desc_x_ready_i ( desc_x_ready_i  ),
+      .s_data_i       ( s_data_i        ),
+      .s_valid_i      ( s_valid_i  && mode_q ),
+      .s_ready_o      ( l_s_ready       ),
+      .sx_data_i      ( sx_data_i       ),
+      .sx_valid_i     ( sx_valid_i && mode_q ),
+      .sx_ready_o     ( l_sx_ready      ),
+      .m_data_o       ( l_m_data        ),
+      .m_valid_o      ( l_m_valid       ),
+      .m_ready_i      ( m_ready_i  && mode_q ),
+      .m_last_o       ( l_m_last        ),
+      .busy_o         ( l1_busy         ),
+      .desc_busy_o    ( l1_desc_busy    ),
+      .done_o         ( l_done          )
+   );
+
+   // descriptors: only the unit of the running job issues any (both are
+   // idle otherwise), so an OR selects them; the streams follow mode_q
+   assign desc_w_valid_o = c_dw_valid || l_dw_valid;
+   assign desc_w_addr_o  = l_dw_valid ? l_dw_addr : c_dw_addr;
+   assign desc_w_len_o   = l_dw_valid ? l_dw_len  : c_dw_len;
+   assign desc_x_valid_o = c_dx_valid || l_dx_valid;
+   assign desc_x_addr_o  = l_dx_valid ? l_dx_addr : c_dx_addr;
+   assign desc_x_len_o   = l_dx_valid ? l_dx_len  : c_dx_len;
+
+   assign s_ready_o  = mode_q ? l_s_ready  : c_s_ready;
+   assign sx_ready_o = mode_q ? l_sx_ready : c_sx_ready;
+   assign m_data_o   = mode_q ? l_m_data   : c_m_data;
+   assign m_valid_o  = mode_q ? l_m_valid  : c_m_valid;
+   assign m_last_o   = mode_q ? l_m_last   : c_m_last;
+   assign done_o     = c_done || l_done;
+
+   assign busy        = core_busy || gen_w_busy || gen_x_busy || l1_busy;
+   assign busy_o      = busy;
+   assign desc_busy_o = gen_w_busy || gen_x_busy || l1_desc_busy;
 
 endmodule

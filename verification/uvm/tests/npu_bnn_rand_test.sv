@@ -2,6 +2,7 @@
 // Test: npu_bnn_rand_test
 // NUM_JOBS random BNN jobs (default 10): random layer size, placement, data
 // patterns and thresholds (bnn_workload); every job checked by npu_sb.
+// L1_PCT percent of the jobs (default 30) are first-layer jobs.
 //   ./run_soc_tb.sh uvm bnn +UVM_TESTNAME=npu_bnn_rand_test +NUM_JOBS=20 +verilator+seed+3
 // ============================================================================
 class npu_bnn_rand_test extends npu_bnn_base_test;

@@ -22,6 +22,10 @@ class bnn_cfg extends uvm_object;
    localparam bit [15:0] REG_C      = 16'h4C, REG_G      = 16'h50, REG_D      = 16'h54;
    localparam bit [15:0] REG_WADDR  = 16'h58, REG_XADDR  = 16'h5C;
    localparam bit [15:0] REG_CTRL   = 16'h60, REG_STATUS = 16'h64;
+   localparam bit [15:0] REG_MODE   = 16'h68, REG_L1_SIZE = 16'h6C;
+
+   // first-layer unit (bnn_l1): maximum image width, channels, height of the tests
+   localparam int unsigned L1_W_MAX = 32, L1_CH_MAX = 64, L1_H_MAX = 64;
 
    function new(string name = "bnn_cfg");
       super.new(name);
@@ -51,6 +55,19 @@ class bnn_cfg extends uvm_object;
    function int unsigned xchunks(int unsigned C, int unsigned D); return C * D;              endfunction
    function int unsigned obits(int unsigned G, int unsigned D);   return G * M * D;          endfunction
    function int unsigned owords(int unsigned G, int unsigned D);  return (obits(G, D) + 63) / 64; endfunction
+   // first-layer job: parameter words, image words, output words (one per
+   // output pixel), and the fields of REG_BNN_L1_SIZE
+   function int unsigned l1_pwords(int unsigned ch);   return (ch + 1) / 2;    endfunction
+   function int unsigned l1_xwords(int unsigned w, int unsigned h); return (w * h + 7) / 8; endfunction
+   function int unsigned l1_owords(int unsigned w, int unsigned h, bit pool);
+      return pool ? (w / 2) * (h / 2) : w * h;
+   endfunction
+   static function int unsigned l1_w(logic [31:0] size);  return size[5:0];   endfunction
+   static function int unsigned l1_h(logic [31:0] size);  return size[17:8];  endfunction
+   static function int unsigned l1_ch(logic [31:0] size); return size[30:24]; endfunction
+   static function logic [31:0] l1_size(int unsigned w, int unsigned h, int unsigned ch);
+      return {1'b0, 7'(ch), 6'b0, 10'(h), 2'b0, 6'(w)};
+   endfunction
    // limits of a job in the tests: largest C (OS: input buffer of BETA_MAX =
    // 1024 bits; otherwise 31, the bound of bnn_workload) and largest D (WS: R
    // accumulators; OS: 64)

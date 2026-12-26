@@ -5,8 +5,9 @@
 // in) and writes, for an accelerator with M units of N XNOR gates:
 //   fmnist_weights.bin   weight image: the weight blocks of layer 4 (one per
 //                        border class) and of layer 8, in the memory layout
-//                        of the core (sw/bnn/bnn_job.h), 64-bit words, little
-//                        endian
+//                        of the core (sw/bnn/bnn_job.h), and the parameter
+//                        block of layer 1 for the first-layer unit (slot s =
+//                        channel 63 - s); 64-bit words, little endian
 //   fmnist_params.h      sizes and offsets (FM_M, FM_N, FM_L8_WOFF, ...)
 //   fmnist_params.c      the small tables of the CPU layers (layer 1 weights
 //                        and thresholds, layer 10 weights and biases) and of
@@ -141,8 +142,23 @@ int main(int argc, char **argv)
                              return floordiv((long)layer_9_threshold[n8(k)] - b + 64L * 49, 2) + pad8;
                           });
 
-   // buffers of the jobs (words)
-   unsigned xmax = c8 * WPC, omax = (2048 + 63) / 64;
+   // ---- layer 1 + 3: parameter block of the first-layer unit, 32 words;
+   //      slot s = channel 63 - s: {T[15:0], 7'b0, w[8:0]} ----
+   uint32_t woff1 = img.size();
+   for (unsigned j = 0; j < 32; j++) {
+      uint64_t v = 0;
+      for (unsigned h = 0; h < 2; h++) {
+         unsigned ch = 63 - (2 * j + h);
+         uint32_t par = (uint32_t)(uint16_t)t1[ch] << 16;
+         for (int k = 0; k < 9; k++)
+            if (layer_1_weight[k / 3][k % 3][0][ch] > 0) par |= 1u << k;
+         v |= (uint64_t)par << (32 * h);
+      }
+      img.push_back(v);
+   }
+
+   // buffers of the jobs (words): layer 1 needs 98 words of image, 196 results
+   unsigned xmax = std::max(c8 * WPC, 98u), omax = std::max((2048u + 63) / 64, 196u);
    for (auto &x : cl) {
       xmax = std::max(xmax, x.C * x.dmax * WPC);
       omax = std::max(omax, (64 * x.dmax + 63) / 64);
@@ -167,6 +183,7 @@ int main(int argc, char **argv)
    fprintf(f, "#define FM_OBUF_WORDS  %u      /* largest job result */\n", omax);
    fprintf(f, "#define FM_L8_WOFF     %u  /* layer 8 weight block (words) */\n", woff8);
    fprintf(f, "#define FM_L8_C        %u      /* layer 8 chunks */\n", c8);
+   fprintf(f, "#define FM_L1_WOFF     %u  /* layer 1 parameter block (words) */\n", woff1);
    fprintf(f, "#endif\n");
    fclose(f);
 

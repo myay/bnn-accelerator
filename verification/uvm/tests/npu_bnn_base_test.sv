@@ -16,6 +16,7 @@ class npu_bnn_base_test extends npu_base_test;
 
    bnn_cfg          cfg;
    axi_port_monitor dx_mon;   // second read port of the NPU (input DMA)
+   int unsigned     l1_pct = 30;   // random jobs: first-layer jobs in percent (+L1_PCT=)
 
    function new(string name = "npu_bnn_base_test", uvm_component parent = null);
       super.new(name, parent);
@@ -29,6 +30,7 @@ class npu_bnn_base_test extends npu_base_test;
         `uvm_fatal(get_type_name(), "the descriptor generator needs N >= 64")
       `uvm_info(get_type_name(), {"BNN core: ", cfg.name(), " (", cfg.convert2string(), ")"}, UVM_LOW)
       uvm_config_db#(bnn_cfg)::set(null, "*", "bnn_cfg", cfg);
+      void'($value$plusargs("L1_PCT=%d", l1_pct));
 
       set_type_override_by_type(npu_ref_model::get_type(),  bnn_ref_model::get_type());
       set_type_override_by_type(npu_observer::get_type(),   bnn_observer::get_type());
@@ -55,6 +57,7 @@ class npu_bnn_base_test extends npu_base_test;
       bnn_job_seq seq = bnn_job_seq::type_id::create(name);
       seq.cfg = cfg;
       seq.bwl = wl;
+      seq.l1_pct = l1_pct;
       seq.start(env.axi_agent.sequencer);
    endtask
 
@@ -67,6 +70,23 @@ class npu_bnn_base_test extends npu_base_test;
       wl.set_cfg(cfg);
       wl.C = C;  wl.G = G;  wl.D = D;
       wl.waddr = waddr;  wl.xaddr = xaddr;  wl.dst = dst;
+      wl.wpat = wpat;  wl.xpat = xpat;  wl.thr_mode = thr;
+      wl.post_randomize();
+      return wl;
+   endfunction
+
+   // a directed first-layer job: parameters at the start of the data SRAM,
+   // image in the input SRAM (or after the parameters), result at +64 KiB
+   function bnn_workload make_l1_job(int unsigned W, int unsigned H, int unsigned CH, bit pool,
+                                     bnn_pattern_e wpat = BPAT_RANDOM, bnn_pattern_e xpat = BPAT_RANDOM,
+                                     bnn_thr_e thr = THR_MEAN);
+      bnn_workload wl = bnn_workload::type_id::create("wl");
+      wl.set_cfg(cfg);
+      wl.l1 = 1;  wl.LW = W;  wl.LH = H;  wl.LCH = CH;  wl.lpool = pool;
+      wl.C = 1;  wl.G = 1;  wl.D = 1;
+      wl.waddr = cfg.DATA_SRAM;
+      wl.xaddr = cfg.SPLIT ? cfg.INPUT_SRAM : cfg.DATA_SRAM + 'h1000;
+      wl.dst   = cfg.DATA_SRAM + 'h1_0000;
       wl.wpat = wpat;  wl.xpat = xpat;  wl.thr_mode = thr;
       wl.post_randomize();
       return wl;

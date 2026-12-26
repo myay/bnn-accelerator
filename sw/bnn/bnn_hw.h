@@ -3,8 +3,9 @@
  *
  * Registers: soc/regs/npu_wrapper_regs.rdl (generated C header
  * soc/regs/generated/npu_wrapper_regs.h). A job:
- *   1. REG_BNN_CHUNKS/GROUPS/COLS = C, G, D; REG_BNN_WADDR/XADDR = weight
- *      block and inputs
+ *   1. REG_BNN_MODE = kind of job; REG_BNN_CHUNKS/GROUPS/COLS = C, G, D, or
+ *      REG_BNN_L1_SIZE for a first-layer job; REG_BNN_WADDR/XADDR = weight
+ *      block (parameters) and inputs (image)
  *   2. write DMA: REG_WDMA_ADDR = result, REG_WDMA_LEN = bytes, REG_WDMA_CTRL
  *   3. REG_BNN_CTRL.start
  *   4. the job is complete when the write DMA is done (REG_WDMA_STATUS.done,
@@ -22,6 +23,7 @@ typedef struct {
    uint32_t id, major, minor;   /* REG_BNN_ID */
    uint32_t M, N;               /* REG_BNN_CONFIG */
    uint32_t max_cols, xb_depth; /* REG_BNN_LIMITS */
+   uint32_t l1_wmax;            /* REG_BNN_CONFIG: first-layer unit, max. width (0: none) */
 } bnn_hw_info_t;
 
 /* reads identification, configuration and limits; returns 0 if the NPU is

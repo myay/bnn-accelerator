@@ -165,8 +165,8 @@ module soc_tb #(
 
          // 0. identification (0x40), configuration (0x44), limits (0x48)
          i_soc.i_cpu_bfm.axi_read(32'h4000_0040, rd);
-         if (rd[31:0] !== 32'h0001_424E) begin
-            errors++;  $display(">>>[TB] ERROR: REG_BNN_ID = %h, expected 0001424e", rd[31:0]);
+         if (rd[31:0] !== 32'h0101_424E) begin
+            errors++;  $display(">>>[TB] ERROR: REG_BNN_ID = %h, expected 0101424e", rd[31:0]);
          end
          i_soc.i_cpu_bfm.axi_read(32'h4000_0044, rd);
          if (rd[7:0] !== 8'(M) || rd[19:8] !== 12'(N)) begin

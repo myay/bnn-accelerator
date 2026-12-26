@@ -102,6 +102,9 @@ extern "C" {
 #define NPU_WRAPPER_REGS__REG_BNN_CONFIG__N_bm 0xfff00
 #define NPU_WRAPPER_REGS__REG_BNN_CONFIG__N_bp 8
 #define NPU_WRAPPER_REGS__REG_BNN_CONFIG__N_bw 12
+#define NPU_WRAPPER_REGS__REG_BNN_CONFIG__L1_WMAX_bm 0xff00000
+#define NPU_WRAPPER_REGS__REG_BNN_CONFIG__L1_WMAX_bp 20
+#define NPU_WRAPPER_REGS__REG_BNN_CONFIG__L1_WMAX_bw 8
 
 // reg - npu_wrapper_regs::REG_BNN_LIMITS
 #define NPU_WRAPPER_REGS__REG_BNN_LIMITS__MAX_COLS_bm 0xff
@@ -153,6 +156,30 @@ extern "C" {
 #define NPU_WRAPPER_REGS__REG_BNN_STATUS__JOBS_bp 16
 #define NPU_WRAPPER_REGS__REG_BNN_STATUS__JOBS_bw 16
 
+// reg - npu_wrapper_regs::REG_BNN_MODE
+#define NPU_WRAPPER_REGS__REG_BNN_MODE__MODE_bm 0x1
+#define NPU_WRAPPER_REGS__REG_BNN_MODE__MODE_bp 0
+#define NPU_WRAPPER_REGS__REG_BNN_MODE__MODE_bw 1
+#define NPU_WRAPPER_REGS__REG_BNN_MODE__MODE_reset 0x0
+#define NPU_WRAPPER_REGS__REG_BNN_MODE__POOL_bm 0x2
+#define NPU_WRAPPER_REGS__REG_BNN_MODE__POOL_bp 1
+#define NPU_WRAPPER_REGS__REG_BNN_MODE__POOL_bw 1
+#define NPU_WRAPPER_REGS__REG_BNN_MODE__POOL_reset 0x0
+
+// reg - npu_wrapper_regs::REG_BNN_L1_SIZE
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__WIDTH_bm 0x3f
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__WIDTH_bp 0
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__WIDTH_bw 6
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__WIDTH_reset 0x1c
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__HEIGHT_bm 0x3ff00
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__HEIGHT_bp 8
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__HEIGHT_bw 10
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__HEIGHT_reset 0x1c
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__CHAN_bm 0x7f000000
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__CHAN_bp 24
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__CHAN_bw 7
+#define NPU_WRAPPER_REGS__REG_BNN_L1_SIZE__CHAN_reset 0x40
+
 // addrmap - npu_wrapper_regs
 typedef struct __attribute__ ((__packed__)) {
     uint32_t REG_RDMA_ADDR;
@@ -175,10 +202,12 @@ typedef struct __attribute__ ((__packed__)) {
     uint32_t REG_BNN_XADDR;
     uint32_t REG_BNN_CTRL;
     uint32_t REG_BNN_STATUS;
+    uint32_t REG_BNN_MODE;
+    uint32_t REG_BNN_L1_SIZE;
 } npu_wrapper_regs_t;
 
 
-static_assert(sizeof(npu_wrapper_regs_t) == 0x68, "Packing error");
+static_assert(sizeof(npu_wrapper_regs_t) == 0x70, "Packing error");
 
 #ifdef __cplusplus
 }

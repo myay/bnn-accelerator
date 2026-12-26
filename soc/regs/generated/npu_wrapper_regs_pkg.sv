@@ -5,7 +5,7 @@ package npu_wrapper_regs_pkg;
 
     localparam NPU_WRAPPER_REGS_DATA_WIDTH = 32;
     localparam NPU_WRAPPER_REGS_MIN_ADDR_WIDTH = 7;
-    localparam NPU_WRAPPER_REGS_SIZE = 'h68;
+    localparam NPU_WRAPPER_REGS_SIZE = 'h70;
 
     typedef struct {
         logic next;
@@ -84,8 +84,13 @@ package npu_wrapper_regs_pkg;
     } npu_wrapper_regs__REG_BNN_CONFIG__n__in_t;
 
     typedef struct {
+        logic [7:0] next;
+    } npu_wrapper_regs__REG_BNN_CONFIG__l1_wmax__in_t;
+
+    typedef struct {
         npu_wrapper_regs__REG_BNN_CONFIG__m__in_t m;
         npu_wrapper_regs__REG_BNN_CONFIG__n__in_t n;
+        npu_wrapper_regs__REG_BNN_CONFIG__l1_wmax__in_t l1_wmax;
     } npu_wrapper_regs__REG_BNN_CONFIG__in_t;
 
     typedef struct {
@@ -236,6 +241,37 @@ package npu_wrapper_regs_pkg;
     } npu_wrapper_regs__REG_BNN_CTRL__out_t;
 
     typedef struct {
+        logic value;
+    } npu_wrapper_regs__REG_BNN_MODE__mode__out_t;
+
+    typedef struct {
+        logic value;
+    } npu_wrapper_regs__REG_BNN_MODE__pool__out_t;
+
+    typedef struct {
+        npu_wrapper_regs__REG_BNN_MODE__mode__out_t mode;
+        npu_wrapper_regs__REG_BNN_MODE__pool__out_t pool;
+    } npu_wrapper_regs__REG_BNN_MODE__out_t;
+
+    typedef struct {
+        logic [5:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_SIZE__width__out_t;
+
+    typedef struct {
+        logic [9:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_SIZE__height__out_t;
+
+    typedef struct {
+        logic [6:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_SIZE__chan__out_t;
+
+    typedef struct {
+        npu_wrapper_regs__REG_BNN_L1_SIZE__width__out_t width;
+        npu_wrapper_regs__REG_BNN_L1_SIZE__height__out_t height;
+        npu_wrapper_regs__REG_BNN_L1_SIZE__chan__out_t chan;
+    } npu_wrapper_regs__REG_BNN_L1_SIZE__out_t;
+
+    typedef struct {
         npu_wrapper_regs__REG_RDMA_ADDR__out_t REG_RDMA_ADDR;
         npu_wrapper_regs__REG_RDMA_LEN__out_t REG_RDMA_LEN;
         npu_wrapper_regs__REG_RDMA_CTRL__out_t REG_RDMA_CTRL;
@@ -250,5 +286,7 @@ package npu_wrapper_regs_pkg;
         npu_wrapper_regs__REG_BNN_WADDR__out_t REG_BNN_WADDR;
         npu_wrapper_regs__REG_BNN_XADDR__out_t REG_BNN_XADDR;
         npu_wrapper_regs__REG_BNN_CTRL__out_t REG_BNN_CTRL;
+        npu_wrapper_regs__REG_BNN_MODE__out_t REG_BNN_MODE;
+        npu_wrapper_regs__REG_BNN_L1_SIZE__out_t REG_BNN_L1_SIZE;
     } npu_wrapper_regs__out_t;
 endpackage

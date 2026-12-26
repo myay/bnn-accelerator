@@ -11,8 +11,9 @@
 //   - REG_RDMA_STATUS covers both read DMAs and the descriptors of the
 //     generators: busy while any read is pending, done when the read side
 //     has finished, error/err_code of either read DMA
-//   - BNN registers (0x40-0x64): identification, configuration, job limits,
-//     layer job (C, G, D, addresses, start), status (busy, job counter)
+//   - BNN registers (0x40-0x6C): identification, configuration, job limits,
+//     layer job (C, G, D, addresses, start), status (busy, job counter),
+//     job mode (core or first-layer unit, pooling), first-layer image size
 // ============================================================================
 // Module: npu_wrapper.sv
 // Description:
@@ -305,6 +306,7 @@ module npu_wrapper #(
    logic [15:0]	bnn_id;
    logic [7:0]	bnn_major, bnn_minor, bnn_m, bnn_max_cols;
    logic [11:0]	bnn_n, bnn_xb_depth;
+   logic [7:0]	bnn_l1_wmax;
 
    // a start while a job is running is ignored (REG_BNN_CTRL)
    assign bnn_start = regs_hwif_out.REG_BNN_CTRL.start.value && !bnn_busy;
@@ -317,6 +319,11 @@ module npu_wrapper #(
                                  .clk_i          ( clk_i  ),
                                  .rst_ni         ( rst_ni ),
                                  .start_i        ( bnn_start ),
+                                 .cfg_mode_i      ( regs_hwif_out.REG_BNN_MODE.mode.value      ),
+                                 .cfg_pool_i      ( regs_hwif_out.REG_BNN_MODE.pool.value      ),
+                                 .cfg_l1_width_i  ( regs_hwif_out.REG_BNN_L1_SIZE.width.value  ),
+                                 .cfg_l1_height_i ( regs_hwif_out.REG_BNN_L1_SIZE.height.value ),
+                                 .cfg_l1_chan_i   ( regs_hwif_out.REG_BNN_L1_SIZE.chan.value   ),
                                  .cfg_chunks_i   ( regs_hwif_out.REG_BNN_CHUNKS.value.value ),
                                  .cfg_groups_i   ( regs_hwif_out.REG_BNN_GROUPS.value.value ),
                                  .cfg_cols_i     ( regs_hwif_out.REG_BNN_COLS.value.value   ),
@@ -348,11 +355,12 @@ module npu_wrapper #(
 
       assign bnn_id       = 16'h424E;   // 'BN'
       assign bnn_major    = 8'd1;
-      assign bnn_minor    = 8'd0;
+      assign bnn_minor    = 8'd1;       // 1.1: first-layer unit
       assign bnn_m        = 8'(BnnM);
       assign bnn_n        = 12'(BnnN);
       assign bnn_max_cols = 8'd64;      // bnn_accel: R
       assign bnn_xb_depth = 12'd256;    // bnn_accel: XB_DEPTH
+      assign bnn_l1_wmax  = 8'd32;      // bnn_accel: L1_W_MAX
    end else begin : g_stub
       // placeholder: +1 on each 32-bit word, valid/ready/keep/last pass through
       assign npu_out_data    = { npu_core_data[63:32] + 32'd1,
@@ -379,6 +387,7 @@ module npu_wrapper #(
       assign bnn_n        = '0;
       assign bnn_max_cols = '0;
       assign bnn_xb_depth = '0;
+      assign bnn_l1_wmax  = '0;
    end
 
    // job counter and status for software (REG_BNN_STATUS)
@@ -719,6 +728,7 @@ module npu_wrapper #(
       regs_hwif_in.REG_BNN_ID.minor.next         = bnn_minor;
       regs_hwif_in.REG_BNN_CONFIG.m.next         = bnn_m;
       regs_hwif_in.REG_BNN_CONFIG.n.next         = bnn_n;
+      regs_hwif_in.REG_BNN_CONFIG.l1_wmax.next   = bnn_l1_wmax;
       regs_hwif_in.REG_BNN_LIMITS.max_cols.next  = bnn_max_cols;
       regs_hwif_in.REG_BNN_LIMITS.xb_depth.next  = bnn_xb_depth;
       regs_hwif_in.REG_BNN_STATUS.busy.next      = bnn_busy;

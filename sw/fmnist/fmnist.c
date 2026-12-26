@@ -103,6 +103,38 @@ void fm_layer1_fast(const uint8_t img[784], uint64_t l3[196])
       }
 }
 
+/* ---- layer 1 + 2 + 3 on the first-layer unit: one job ----
+ * The image goes to the input buffer (8 pixels per word, little endian), the
+ * parameter block (fmnist_convert) holds channel 63 - s in slot s, so output
+ * word p (bit s = slot s) is the pixel word of the original (channel c at
+ * bit 63 - c). An 8-byte aligned image is copied as words (little-endian
+ * CPU: the same bytes). */
+void fm_layer1_acc(fm_ctx_t *ctx, const uint8_t img[784], uint64_t l3[196])
+{
+   bnn_job_t job = {0};
+   if (((uintptr_t)img & 7) == 0) {                 /* aligned: copy words */
+      const uint64_t *src = (const uint64_t *)(const void *)img;
+      for (int j = 0; j < 98; j++) ctx->xbuf[j] = src[j];
+   } else {
+      for (int j = 0; j < 98; j++) {
+         uint64_t v = 0;
+         for (int b = 7; b >= 0; b--) v = (v << 8) | img[8 * j + b];
+         ctx->xbuf[j] = v;
+      }
+   }
+   job.w = ctx->wimg + FM_L1_WOFF;
+   job.x = ctx->xbuf;
+   job.out = ctx->obuf;
+   job.l1 = 1;
+   job.W = 28;
+   job.H = 28;
+   job.CH = 64;
+   job.pool = 1;
+   ctx->run(&job, ctx->user);
+   ctx->jobs++;
+   for (int p = 0; p < 196; p++) l3[p] = ctx->obuf[p];
+}
+
 /* ---- layer 4 (+ threshold of 6) on the accelerator ----
  * Pixels of one border class share the weight block; a job takes up to dmax
  * of them as input columns. The input vector of a pixel is the words of its
@@ -122,7 +154,7 @@ static void l4_job(fm_ctx_t *ctx, const fm_l4class_t *cl, const uint64_t l3[196]
                    const uint8_t *pix, uint32_t D, uint64_t l4[196])
 {
    const uint32_t wpc = FM_N / 64, nw = cl->C * wpc;
-   bnn_job_t job;
+   bnn_job_t job = {0};
 
    /* inputs, chunk-major: word q of chunk c of pixel d at (c*D + d)*wpc + q */
    for (uint32_t d = 0; d < D; d++) {
@@ -182,7 +214,7 @@ void fm_pool(const uint64_t l4[196], uint64_t l6[49])
  * that the result words are the words of layer 9. */
 void fm_layer8(fm_ctx_t *ctx, const uint64_t l6[49], uint64_t l9[32])
 {
-   bnn_job_t job;
+   bnn_job_t job = {0};
    for (uint32_t k = 0; k < FM_L8_C * (FM_N / 64); k++) ctx->xbuf[k] = (k < 49) ? l6[k] : 0;
    job.w = ctx->wimg + FM_L8_WOFF;
    job.x = ctx->xbuf;
@@ -211,7 +243,7 @@ int fm_layer10(const uint64_t l9[32], int16_t out[10])
 int fm_infer(fm_ctx_t *ctx, const uint8_t img[784], int16_t out[10])
 {
    static uint64_t l3[196], l4[196], l6[49], l9[32];
-   fm_layer1_fast(img, l3);
+   fm_layer1_acc(ctx, img, l3);
    fm_layer4(ctx, l3, l4);
    fm_pool(l4, l6);
    fm_layer8(ctx, l6, l9);

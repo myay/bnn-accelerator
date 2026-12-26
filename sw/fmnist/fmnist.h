@@ -2,8 +2,8 @@
  * fmnist.h - the Fashion-MNIST BNN (sw/reference) in integer arithmetic
  *
  * The layers of the original network and where they run:
- *   1  conv 3x3, 1 -> 64 channels, on the 8-bit image     CPU
- *   2  max-pool 2x2  + 3 threshold (binarization)         CPU (fused, below)
+ *   1  conv 3x3, 1 -> 64 channels, on the 8-bit image     first-layer unit
+ *   2  max-pool 2x2  + 3 threshold (binarization)         (one job), or CPU
  *   4  binary conv 3x3, 64 -> 64                          accelerator
  *   5  max-pool 2x2  + 6 threshold                        accelerator + CPU
  *   8  binary dense 3136 -> 2048 (+ 9 threshold)          accelerator
@@ -53,12 +53,14 @@ typedef struct {
 /* the layers; l3: 14x14 pixel words, l4: 14x14, l6: 7x7, l9: 2048 bits */
 void fm_layer1(const uint8_t img[784], uint64_t l3[196]);        /* as the original */
 void fm_layer1_fast(const uint8_t img[784], uint64_t l3[196]);   /* same result, faster */
+void fm_layer1_acc(fm_ctx_t *ctx, const uint8_t img[784], uint64_t l3[196]);   /* first-layer job */
 void fm_layer4(fm_ctx_t *ctx, const uint64_t l3[196], uint64_t l4[196]);
 void fm_pool(const uint64_t l4[196], uint64_t l6[49]);
 void fm_layer8(fm_ctx_t *ctx, const uint64_t l6[49], uint64_t l9[32]);
 int  fm_layer10(const uint64_t l9[32], int16_t out[10]);   /* returns the class */
 
-/* the whole network: returns the class (argmax of out, first maximum) */
+/* the whole network, layer 1 as a first-layer job: returns the class
+ * (argmax of out, first maximum) */
 int  fm_infer(fm_ctx_t *ctx, const uint8_t img[784], int16_t out[10]);
 
 #endif

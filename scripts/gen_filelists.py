@@ -20,7 +20,7 @@ SUB = "deps/Edge-MPSoC"
 FW_TB = "verification/firmware/soc_fw_tb.sv"   # not in a file list of the submodule
 
 BNN_RTL = ["rtl/bnn_popcount.sv", "rtl/bnn_gearbox.sv", "rtl/bnn_buf_mem.sv",
-           "rtl/bnn_desc_gen.sv", "rtl/bnn_core.sv", "rtl/bnn_accel.sv"]
+           "rtl/bnn_desc_gen.sv", "rtl/bnn_core.sv", "rtl/bnn_l1.sv", "rtl/bnn_accel.sv"]
 UVM_INCDIRS = ["soc/uvm", "verification/uvm/accel/bnn", "verification/uvm/tests"]
 
 
