@@ -126,10 +126,9 @@ void fm_layer1_acc(fm_ctx_t *ctx, const uint8_t img[784], uint64_t l3[196])
    job.x = ctx->xbuf;
    job.out = ctx->obuf;
    job.l1 = 1;
-   job.W = 28;
-   job.H = 28;
-   job.CH = 64;
-   job.pool = 1;
+   job.W = 28;  job.H = 28;  job.CIN = 1;  job.SGN = 0;
+   job.KH = 3;  job.KW = 3;  job.S = 1;  job.PT = 1;  job.PL = 1;
+   job.Z = 2;  job.WO = 14;  job.HO = 14;  job.COUT = 64;
    ctx->run(&job, ctx->user);
    ctx->jobs++;
    for (int p = 0; p < 196; p++) l3[p] = ctx->obuf[p];

@@ -2,8 +2,9 @@
 // Sequence: bnn_status_seq
 // Directed checks of the BNN registers and of the NPU status registers
 // during BNN layer jobs (soc/regs/npu_wrapper_regs.rdl):
-//   1. reset: REG_BNN_ID, _CONFIG (M, N, first-layer width), _LIMITS (R,
-//      XB_DEPTH), C/G/D = 1, _MODE = 0, _L1_SIZE = 28 x 28, 64 channels,
+//   1. reset: REG_BNN_ID, _CONFIG (M, N, first-layer unit), _LIMITS (R,
+//      XB_DEPTH), C/G/D = 1, _MODE = 0, _L1_* = the Fashion-MNIST first
+//      layer (28 x 28, 3x3, pad 1, pool 2, 14 x 14 x 64), _L1_LIMITS,
 //      REG_BNN_STATUS = 0, both DMA status registers 0
 //   2. a job: right after the start, REG_BNN_STATUS.busy = 1 and the read
 //      side busy (REG_RDMA_STATUS.busy); a second start while busy is
@@ -117,14 +118,23 @@ class bnn_status_seq extends npu_status_seq;
       jobs = 0;
 
       // 1. identification, configuration, reset values
-      rd32(bnn_cfg::REG_ID, v);      check_val("1 reset", "REG_BNN_ID", v, 32'h0101_424E);
-      rd32(bnn_cfg::REG_CONFIG, v);  check_val("1 reset", "REG_BNN_CONFIG", v, {4'h0, 8'(bnn_cfg::L1_W_MAX), 12'(cfg.N), 8'(cfg.M)});
+      rd32(bnn_cfg::REG_ID, v);      check_val("1 reset", "REG_BNN_ID", v, 32'h0201_424E);
+      rd32(bnn_cfg::REG_CONFIG, v);  check_val("1 reset", "REG_BNN_CONFIG", v, {4'h0, 8'd2, 12'(cfg.N), 8'(cfg.M)});
       rd32(bnn_cfg::REG_LIMITS, v);  check_val("1 reset", "REG_BNN_LIMITS", v, {12'h0, 12'(cfg.XB_DEPTH), 8'(cfg.R)});
       rd32(bnn_cfg::REG_C, v);       check_val("1 reset", "REG_BNN_CHUNKS", v, 1);
       rd32(bnn_cfg::REG_G, v);       check_val("1 reset", "REG_BNN_GROUPS", v, 1);
       rd32(bnn_cfg::REG_D, v);       check_val("1 reset", "REG_BNN_COLS", v, 1);
       rd32(bnn_cfg::REG_MODE, v);    check_val("1 reset", "REG_BNN_MODE", v, 0);
-      rd32(bnn_cfg::REG_L1_SIZE, v); check_val("1 reset", "REG_BNN_L1_SIZE", v, bnn_cfg::l1_size(28, 28, 64));
+      begin
+         bnn_cfg::l1_shape_t f = '{W: 28, H: 28, CIN: 1, KH: 3, KW: 3, S: 1, PT: 1, PL: 1, Z: 2,
+                                   WO: 14, HO: 14, COUT: 64, SGN: 0};
+         rd32(bnn_cfg::REG_L1_SIZE, v);   check_val("1 reset", "REG_BNN_L1_SIZE", v, bnn_cfg::l1_size(f));
+         rd32(bnn_cfg::REG_L1_OUT, v);    check_val("1 reset", "REG_BNN_L1_OUT", v, bnn_cfg::l1_out(f));
+         rd32(bnn_cfg::REG_L1_CONV, v);   check_val("1 reset", "REG_BNN_L1_CONV", v, bnn_cfg::l1_conv(f));
+         rd32(bnn_cfg::REG_L1_CHAN, v);   check_val("1 reset", "REG_BNN_L1_CHAN", v, bnn_cfg::l1_chan(f));
+         rd32(bnn_cfg::REG_L1_LIMITS, v); check_val("1 reset", "REG_BNN_L1_LIMITS", v,
+                                                    {16'(bnn_cfg::L1_PB / cfg.M), 16'(bnn_cfg::L1_LB)});
+      end
       check_jobs("1 reset");
       expect_status("1 reset", idle_st, idle_st);
 

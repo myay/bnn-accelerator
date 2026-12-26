@@ -9,38 +9,45 @@
  * (two's complement), output bit = acc > 0. A first-layer job (job->l1) is
  * computed as the first-layer unit does it (bnn_job.h).
  * ============================================================================ */
+#include <stdint.h>
 #include "bnn_job.h"
 #include "bnn_popcount.h"
 
 /* first-layer job, as the first-layer unit (rtl/bnn_l1.sv) */
 static void bnn_l1_sw(const bnn_job_t *job)
 {
-   const uint32_t W = job->W, H = job->H, pool = job->pool;
-   const uint32_t wo = pool ? W / 2 : W, ho = pool ? H / 2 : H, nq = pool ? 4 : 1;
-   const uint8_t *img = (const uint8_t *)job->x;      /* little endian: pixel p = byte p */
+   const uint32_t W = job->W, H = job->H, CIN = job->CIN, Z = job->Z, S = job->S;
+   const uint32_t gpr = (job->KW * CIN + 7) / 8, tg = job->KH * gpr, cg = (job->COUT + 63) / 64;
+   const uint32_t tw = (job->COUT + 1) / 2;                 /* threshold words */
+   const uint8_t *img = (const uint8_t *)job->x;            /* little endian: byte b = byte b */
+   const uint8_t *wb  = (const uint8_t *)(job->w + tw);     /* weight bytes */
 
-   for (uint32_t oy = 0; oy < ho; oy++)
-      for (uint32_t ox = 0; ox < wo; ox++) {
-         uint64_t v = 0;
-         for (uint32_t c = 0; c < job->CH; c++) {
+   for (uint32_t k = 0; k < job->WO * job->HO * cg; k++) job->out[k] = 0;
+   for (uint32_t oy = 0; oy < job->HO; oy++)
+      for (uint32_t ox = 0; ox < job->WO; ox++)
+         for (uint32_t c = 0; c < job->COUT; c++) {
             uint32_t par = (uint32_t)(job->w[c / 2] >> (32 * (c % 2)));
-            int32_t  t = (int16_t)(par >> 16), best = -32768 * 2;
-            for (uint32_t q = 0; q < nq; q++) {
-               int32_t y = pool ? (int32_t)(2 * oy + q / 2) : (int32_t)oy;
-               int32_t x = pool ? (int32_t)(2 * ox + q % 2) : (int32_t)ox;
-               int32_t s = 0;
-               for (int32_t k = 0; k < 9; k++) {
-                  int32_t iy = y + k / 3 - 1, ix = x + k % 3 - 1;
-                  if (iy < 0 || iy >= (int32_t)H || ix < 0 || ix >= (int32_t)W) continue;
-                  int32_t p = img[iy * W + ix];
-                  s += ((par >> k) & 1) ? p : -p;
+            int32_t  t = (int32_t)(par << 8) >> 8, best = INT32_MIN;
+            const uint8_t *wc = wb + c * tg;
+            for (uint32_t qy = 0; qy < Z; qy++)
+               for (uint32_t qx = 0; qx < Z; qx++) {
+                  int32_t s = 0;
+                  for (uint32_t ky = 0; ky < job->KH; ky++) {
+                     int32_t iy = (int32_t)((oy * Z + qy) * S + ky) - (int32_t)job->PT;
+                     if (iy < 0 || iy >= (int32_t)H) continue;
+                     for (uint32_t tp = 0; tp < job->KW * CIN; tp++) {
+                        int32_t ix = (int32_t)((ox * Z + qx) * S + tp / CIN) - (int32_t)job->PL;
+                        if (ix < 0 || ix >= (int32_t)W) continue;
+                        uint8_t b = img[((uint32_t)iy * W + (uint32_t)ix) * CIN + tp % CIN];
+                        int32_t p = job->SGN ? (int32_t)(int8_t)b : (int32_t)b;
+                        s += ((wc[ky * gpr + tp / 8] >> (tp % 8)) & 1) ? p : -p;
+                     }
+                  }
+                  if (s > best) best = s;
                }
-               if (s > best) best = s;
-            }
-            if (best > t) v |= 1ULL << c;
+            if ((best > t) ^ (int)(par >> 31))
+               job->out[(oy * job->WO + ox) * cg + c / 64] |= 1ULL << (c % 64);
          }
-         job->out[oy * wo + ox] = v;
-      }
 }
 
 void bnn_job_sw(const bnn_job_t *job, void *user)

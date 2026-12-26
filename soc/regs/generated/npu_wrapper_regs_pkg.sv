@@ -5,7 +5,7 @@ package npu_wrapper_regs_pkg;
 
     localparam NPU_WRAPPER_REGS_DATA_WIDTH = 32;
     localparam NPU_WRAPPER_REGS_MIN_ADDR_WIDTH = 7;
-    localparam NPU_WRAPPER_REGS_SIZE = 'h70;
+    localparam NPU_WRAPPER_REGS_SIZE = 'h80;
 
     typedef struct {
         logic next;
@@ -85,12 +85,12 @@ package npu_wrapper_regs_pkg;
 
     typedef struct {
         logic [7:0] next;
-    } npu_wrapper_regs__REG_BNN_CONFIG__l1_wmax__in_t;
+    } npu_wrapper_regs__REG_BNN_CONFIG__l1_ver__in_t;
 
     typedef struct {
         npu_wrapper_regs__REG_BNN_CONFIG__m__in_t m;
         npu_wrapper_regs__REG_BNN_CONFIG__n__in_t n;
-        npu_wrapper_regs__REG_BNN_CONFIG__l1_wmax__in_t l1_wmax;
+        npu_wrapper_regs__REG_BNN_CONFIG__l1_ver__in_t l1_ver;
     } npu_wrapper_regs__REG_BNN_CONFIG__in_t;
 
     typedef struct {
@@ -120,12 +120,26 @@ package npu_wrapper_regs_pkg;
     } npu_wrapper_regs__REG_BNN_STATUS__in_t;
 
     typedef struct {
+        logic [15:0] next;
+    } npu_wrapper_regs__REG_BNN_L1_LIMITS__lb_bytes__in_t;
+
+    typedef struct {
+        logic [15:0] next;
+    } npu_wrapper_regs__REG_BNN_L1_LIMITS__wdepth__in_t;
+
+    typedef struct {
+        npu_wrapper_regs__REG_BNN_L1_LIMITS__lb_bytes__in_t lb_bytes;
+        npu_wrapper_regs__REG_BNN_L1_LIMITS__wdepth__in_t wdepth;
+    } npu_wrapper_regs__REG_BNN_L1_LIMITS__in_t;
+
+    typedef struct {
         npu_wrapper_regs__REG_RDMA_STATUS__in_t REG_RDMA_STATUS;
         npu_wrapper_regs__REG_WDMA_STATUS__in_t REG_WDMA_STATUS;
         npu_wrapper_regs__REG_BNN_ID__in_t REG_BNN_ID;
         npu_wrapper_regs__REG_BNN_CONFIG__in_t REG_BNN_CONFIG;
         npu_wrapper_regs__REG_BNN_LIMITS__in_t REG_BNN_LIMITS;
         npu_wrapper_regs__REG_BNN_STATUS__in_t REG_BNN_STATUS;
+        npu_wrapper_regs__REG_BNN_L1_LIMITS__in_t REG_BNN_L1_LIMITS;
     } npu_wrapper_regs__in_t;
 
     typedef struct {
@@ -254,22 +268,81 @@ package npu_wrapper_regs_pkg;
     } npu_wrapper_regs__REG_BNN_MODE__out_t;
 
     typedef struct {
-        logic [5:0] value;
+        logic [11:0] value;
     } npu_wrapper_regs__REG_BNN_L1_SIZE__width__out_t;
 
     typedef struct {
-        logic [9:0] value;
+        logic [11:0] value;
     } npu_wrapper_regs__REG_BNN_L1_SIZE__height__out_t;
-
-    typedef struct {
-        logic [6:0] value;
-    } npu_wrapper_regs__REG_BNN_L1_SIZE__chan__out_t;
 
     typedef struct {
         npu_wrapper_regs__REG_BNN_L1_SIZE__width__out_t width;
         npu_wrapper_regs__REG_BNN_L1_SIZE__height__out_t height;
-        npu_wrapper_regs__REG_BNN_L1_SIZE__chan__out_t chan;
     } npu_wrapper_regs__REG_BNN_L1_SIZE__out_t;
+
+    typedef struct {
+        logic [11:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_OUT__width__out_t;
+
+    typedef struct {
+        logic [11:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_OUT__height__out_t;
+
+    typedef struct {
+        npu_wrapper_regs__REG_BNN_L1_OUT__width__out_t width;
+        npu_wrapper_regs__REG_BNN_L1_OUT__height__out_t height;
+    } npu_wrapper_regs__REG_BNN_L1_OUT__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__cin__out_t;
+
+    typedef struct {
+        logic value;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__sgn__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__kh__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__kw__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__stride__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__pad_t__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__pad_l__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__pool__out_t;
+
+    typedef struct {
+        npu_wrapper_regs__REG_BNN_L1_CONV__cin__out_t cin;
+        npu_wrapper_regs__REG_BNN_L1_CONV__sgn__out_t sgn;
+        npu_wrapper_regs__REG_BNN_L1_CONV__kh__out_t kh;
+        npu_wrapper_regs__REG_BNN_L1_CONV__kw__out_t kw;
+        npu_wrapper_regs__REG_BNN_L1_CONV__stride__out_t stride;
+        npu_wrapper_regs__REG_BNN_L1_CONV__pad_t__out_t pad_t;
+        npu_wrapper_regs__REG_BNN_L1_CONV__pad_l__out_t pad_l;
+        npu_wrapper_regs__REG_BNN_L1_CONV__pool__out_t pool;
+    } npu_wrapper_regs__REG_BNN_L1_CONV__out_t;
+
+    typedef struct {
+        logic [8:0] value;
+    } npu_wrapper_regs__REG_BNN_L1_CHAN__cout__out_t;
+
+    typedef struct {
+        npu_wrapper_regs__REG_BNN_L1_CHAN__cout__out_t cout;
+    } npu_wrapper_regs__REG_BNN_L1_CHAN__out_t;
 
     typedef struct {
         npu_wrapper_regs__REG_RDMA_ADDR__out_t REG_RDMA_ADDR;
@@ -288,5 +361,8 @@ package npu_wrapper_regs_pkg;
         npu_wrapper_regs__REG_BNN_CTRL__out_t REG_BNN_CTRL;
         npu_wrapper_regs__REG_BNN_MODE__out_t REG_BNN_MODE;
         npu_wrapper_regs__REG_BNN_L1_SIZE__out_t REG_BNN_L1_SIZE;
+        npu_wrapper_regs__REG_BNN_L1_OUT__out_t REG_BNN_L1_OUT;
+        npu_wrapper_regs__REG_BNN_L1_CONV__out_t REG_BNN_L1_CONV;
+        npu_wrapper_regs__REG_BNN_L1_CHAN__out_t REG_BNN_L1_CHAN;
     } npu_wrapper_regs__out_t;
 endpackage

@@ -9,8 +9,10 @@
 //                block across 4 KiB
 //   bnn_xbuf_cg  (input buffer only): fill C*D of the input buffer
 //   bnn_split_cg (split SRAMs only):  SRAM of the result
-//   bnn_l1_cg    (first-layer jobs):  pooling, width, height, channels,
-//                result all 0 / all 1 / mixed, job kind of the previous job
+//   bnn_l1_cg    (first-layer jobs):  input channels, kernel, stride, pool,
+//                padding, signed pixels, output channels, width, height,
+//                line buffer use, invert bits, result all 0 / all 1 /
+//                mixed, job kind of the previous job
 // Core jobs sample bnn_job_cg (and the feature groups), first-layer jobs
 // bnn_l1_cg.
 // A covergroup of a feature the build does not have is not sampled, and
@@ -21,37 +23,48 @@ class bnn_coverage extends npu_coverage;
    `uvm_component_utils(bnn_coverage)
 
    localparam bit [15:0] REG_C = bnn_cfg::REG_C, REG_G = bnn_cfg::REG_G, REG_D = bnn_cfg::REG_D, REG_WADDR = bnn_cfg::REG_WADDR;
-   localparam bit [15:0] REG_MODE = bnn_cfg::REG_MODE, REG_L1_SIZE = bnn_cfg::REG_L1_SIZE;
+   localparam bit [15:0] REG_MODE = bnn_cfg::REG_MODE;
 
    bnn_cfg      cfg;
    int unsigned	C, G, D, cmax, dmax, xbd, out_kind, out_partial, dst_sram, w_4k;
    // classes relative to the limits of the configuration (set in write())
    int unsigned	c_cls, d_cls, x_cls;
    // first-layer job
-   int unsigned	l_pool, l_w, l_h, l_ch, l_out, l_prev, l_pw;
+   int unsigned	l_cin, l_k, l_s, l_z, l_pad, l_sgn, l_co, l_w, l_h, l_lb, l_out, l_prev, l_inv;
    int unsigned	prev_l1 = 2;           // kind of the previous job (2: none yet)
 
    covergroup bnn_l1_cg;
-      cp_pool: coverpoint l_pool {
-         bins no_pool = {0};
-         bins pool    = {1};
+      cp_cin: coverpoint l_cin { bins grey = {1}; bins two = {2}; bins rgb = {3}; bins four = {4}; }
+      cp_k: coverpoint l_k {                 // kernel
+         bins k1x1   = {0};
+         bins k3x3   = {1};
+         bins k7x7   = {2};
+         bins square = {3};                  // 2x2, 4x4 .. 6x6
+         bins rect   = {4};                  // KH != KW
       }
-      cp_w: coverpoint l_w {
-         bins one    = {1};                  // (without pooling)
-         bins narrow = {[2:7]};
-         bins mid    = {[8:31]};
-         bins max    = {bnn_cfg::L1_W_MAX};  // full row buffer
+      cp_s: coverpoint l_s { bins one = {1}; bins two = {2}; bins more = {[3:4]}; }
+      cp_z: coverpoint l_z { bins none = {1}; bins two = {2}; bins more = {[3:4]}; }
+      cp_pad: coverpoint l_pad {
+         bins none  = {0};                   // PT = PL = 0
+         bins same  = {1};                   // PT = KH/2, PL = KW/2
+         bins other = {2};
       }
-      cp_h: coverpoint l_h {
-         bins one    = {1};
-         bins low    = {[2:7]};
-         bins tall   = {[8:bnn_cfg::L1_H_MAX]};
+      cp_sgn: coverpoint l_sgn { bins unsigned_px = {0}; bins signed_px = {1}; }
+      cp_co: coverpoint l_co {               // output channels
+         bins one   = {1};
+         bins below = {[2:63]};
+         bins w64   = {64};
+         bins mid   = {[65:255]};
+         bins full  = {256};
       }
-      cp_ch: coverpoint l_ch {
-         bins one    = {1};
-         bins mid    = {[2:63]};
-         bins max    = {bnn_cfg::L1_CH_MAX};
+      cp_w: coverpoint l_w { bins one = {1}; bins narrow = {[2:7]}; bins mid = {[8:63]}; bins wide = {[64:4095]}; }
+      cp_h: coverpoint l_h { bins one = {1}; bins low = {[2:7]}; bins tall = {[8:4095]}; }
+      cp_lb: coverpoint l_lb {               // line buffer used by the rows of a band
+         bins low  = {0};
+         bins half = {1};                    // more than half
+         bins full = {2};                    // the largest image row that fits
       }
+      cp_inv: coverpoint l_inv { bins no_inv = {0}; bins some_inv = {1}; }
       cp_out: coverpoint l_out {
          bins all_zero = {0};
          bins all_one  = {1};
@@ -60,17 +73,6 @@ class bnn_coverage extends npu_coverage;
       cp_prev: coverpoint l_prev {           // switch of the job kind
          bins after_core  = {0};
          bins after_first = {1};
-      }
-      // pooling x width as one coverpoint (pool needs width >= 2; Verilator
-      // does not apply ignore_bins in a cross)
-      cp_pool_w: coverpoint l_pw {
-         bins no_pool_one    = {0};
-         bins no_pool_narrow = {1};
-         bins no_pool_mid    = {2};
-         bins no_pool_max    = {3};
-         bins pool_narrow    = {5};
-         bins pool_mid       = {6};
-         bins pool_max       = {7};
       }
    endgroup
 
@@ -136,18 +138,28 @@ class bnn_coverage extends npu_coverage;
       cmax = cfg.cmax();  dmax = cfg.dmax();  xbd = cfg.XB_DEPTH;
    endfunction
 
-   // first-layer job: one word per output pixel, bits 0 .. channels-1
+   // first-layer job: ceil(COUT/64) words per output pixel, bits 0 .. COUT-1
    function void sample_l1(npu_job t);
-      logic [31:0] sz = t.regs[REG_L1_SIZE];
-      int unsigned ones = 0, nbits;
-      l_pool = t.regs[REG_MODE][1];
-      l_w = bnn_cfg::l1_w(sz);  l_h = bnn_cfg::l1_h(sz);  l_ch = bnn_cfg::l1_ch(sz);
-      nbits = cfg.l1_owords(l_w, l_h, l_pool) * l_ch;
-      l_pw  = 4 * l_pool + ((l_w == 1) ? 0 : (l_w < 8) ? 1 : (l_w < bnn_cfg::L1_W_MAX) ? 2 : 3);
+      bnn_cfg::l1_shape_t L = bnn_ref_model::l1_shape(t);
+      int unsigned ones = 0, nbits = L.WO * L.HO * L.COUT, span = (L.Z - 1) * L.S + L.KH;
+      int unsigned used = span * L.W * L.CIN, k;
+      l_cin = L.CIN;  l_s = L.S;  l_z = L.Z;  l_sgn = L.SGN;  l_co = L.COUT;  l_w = L.W;  l_h = L.H;
+      l_k   = (L.KH != L.KW) ? 4 : (L.KH == 1) ? 0 : (L.KH == 3) ? 1 : (L.KH == 7) ? 2 : 3;
+      l_pad = (L.PT == 0 && L.PL == 0) ? 0 : (L.PT == L.KH / 2 && L.PL == L.KW / 2) ? 1 : 2;
+      l_lb  = (used + span * L.CIN > bnn_cfg::L1_LB - 8) ? 2 : (2 * used > bnn_cfg::L1_LB) ? 1 : 0;
+      l_inv = 0;
+      foreach (t.rd[b])                        // invert bits of the thresholds
+        foreach (t.rd[b].data[i])
+          if (t.rd[b].addr + 8*i - t.regs[REG_WADDR] < 8 * ((L.COUT + 1) / 2) &&
+              (t.rd[b].data[i][31] || (t.rd[b].data[i][63] &&
+               2 * ((t.rd[b].addr + 8*i - t.regs[REG_WADDR]) / 8) + 1 < L.COUT)))
+            l_inv = 1;
       foreach (t.wr[b])
-        foreach (t.wr[b].data[i])
-          for (int j = 0; j < 64; j++)
-            if (j < l_ch && t.wr[b].data[i][j]) ones++;
+        foreach (t.wr[b].data[i]) begin
+           k = (t.wr[b].addr + 8*i - t.wdma_addr) / 8;           // output word
+           for (int j = 0; j < 64; j++)
+             if (64 * (k % bnn_cfg::l1_cg(L)) + j < L.COUT && t.wr[b].data[i][j]) ones++;
+        end
       l_out = (ones == 0) ? 0 : (ones == nbits) ? 1 : 2;
       bnn_l1_cg.sample();
    endfunction

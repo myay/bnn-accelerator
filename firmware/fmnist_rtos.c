@@ -126,7 +126,7 @@ static void vInfer(void *pv)
    bnn_hw_info_t info;
    if (bnn_hw_init(&info) != 0) prvFail(0xB1, "no BNN accelerator (REG_BNN_ID)");
    if (info.M != FM_M || info.N != FM_N || info.max_cols < FM_R || info.xb_depth < FM_XB_DEPTH ||
-       info.l1_wmax < 28)
+       info.l1_ver < 2)
       prvFail(0xB1, "the accelerator does not match the weight image (REG_BNN_CONFIG, REG_BNN_LIMITS)");
 #ifdef FM_POLL
    ctx.run = bnn_job_hw_poll;

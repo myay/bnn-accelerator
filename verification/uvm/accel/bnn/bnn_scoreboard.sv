@@ -21,7 +21,7 @@ class bnn_scoreboard extends npu_scoreboard;
 
    localparam bit [15:0] REG_C = bnn_cfg::REG_C, REG_G = bnn_cfg::REG_G, REG_D = bnn_cfg::REG_D;
    localparam bit [15:0] REG_WADDR = bnn_cfg::REG_WADDR, REG_XADDR = bnn_cfg::REG_XADDR;
-   localparam bit [15:0] REG_MODE = bnn_cfg::REG_MODE, REG_L1_SIZE = bnn_cfg::REG_L1_SIZE;
+   localparam bit [15:0] REG_MODE = bnn_cfg::REG_MODE;
 
    bnn_cfg cfg;
 
@@ -52,14 +52,15 @@ class bnn_scoreboard extends npu_scoreboard;
       nw = cfg.wchunks(C, G) * cfg.wpc();             // words of the weight block
       nx = cfg.xchunks(C, D) * cfg.wpc();             // words of the inputs
       if (l1) begin
-         logic [31:0] sz;
-         if (!job.regs.exists(REG_L1_SIZE)) begin
-            fail("first-layer job started before REG_BNN_L1_SIZE was written");
+         bnn_cfg::l1_shape_t L;
+         if (!(job.regs.exists(bnn_cfg::REG_L1_SIZE) && job.regs.exists(bnn_cfg::REG_L1_OUT) &&
+               job.regs.exists(bnn_cfg::REG_L1_CONV) && job.regs.exists(bnn_cfg::REG_L1_CHAN))) begin
+            fail("first-layer job started before REG_BNN_L1_SIZE, _OUT, _CONV and _CHAN were written");
             return in_words;
          end
-         sz = job.regs[REG_L1_SIZE];
-         nw = cfg.l1_pwords(bnn_cfg::l1_ch(sz));                         // parameters
-         nx = cfg.l1_xwords(bnn_cfg::l1_w(sz), bnn_cfg::l1_h(sz));       // image
+         L  = bnn_ref_model::l1_shape(job);
+         nw = bnn_cfg::l1_pwords(L);                  // parameters
+         nx = bnn_cfg::l1_xwords(L);                  // image
       end
 
       foreach (job.rd[k]) begin

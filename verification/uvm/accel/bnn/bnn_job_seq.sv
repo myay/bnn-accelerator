@@ -3,7 +3,7 @@
 // One BNN layer job through the CPU AXI agent, as firmware would do it
 // (rtl/README.md, "Registers"):
 //   1. weight block and inputs into the SRAMs (bnn_workload memory images);
-//      first-layer job: parameters and image, REG_BNN_MODE and _L1_SIZE
+//      first-layer job: parameters and image, REG_BNN_MODE and _L1_*
 //   2. C, G, D, WADDR, XADDR, write DMA (result address, length, start),
 //      then BNN_CTRL.start: the descriptor generator issues the reads
 //   3. poll REG_WDMA_STATUS until done, check both status registers, clear
@@ -38,6 +38,13 @@ class bnn_job_seq extends npu_job_seq;
          if (!bwl.randomize())
            `uvm_fatal(get_type_name(), {get_name(), ": randomization of the BNN workload failed"})
       end
+      // first-layer job: one cycle (10 ns) per 8 taps of M channels; four
+      // times that, and at least the default
+      if (bwl.l1) begin
+         longint unsigned cyc = longint'(bwl.L.WO) * bwl.L.HO * bwl.L.Z * bwl.L.Z *
+                                ((bwl.L.COUT + cfg.M - 1) / cfg.M) * bnn_cfg::l1_tg(bwl.L);
+         if (cyc * 40ns > timeout) timeout = cyc * 40ns;
+      end
    endfunction
 
    virtual task write_data();
@@ -46,9 +53,13 @@ class bnn_job_seq extends npu_job_seq;
    endtask
 
    virtual task program_job();
-      write(NPU_BASE + bnn_cfg::REG_MODE,  {30'b0, bwl.l1 && bwl.lpool, bwl.l1});   // kind of job
-      if (bwl.l1)
-        write(NPU_BASE + bnn_cfg::REG_L1_SIZE, bnn_cfg::l1_size(bwl.LW, bwl.LH, bwl.LCH));
+      write(NPU_BASE + bnn_cfg::REG_MODE,  {31'b0, bwl.l1});   // kind of job
+      if (bwl.l1) begin
+         write(NPU_BASE + bnn_cfg::REG_L1_SIZE, bnn_cfg::l1_size(bwl.L));
+         write(NPU_BASE + bnn_cfg::REG_L1_OUT,  bnn_cfg::l1_out(bwl.L));
+         write(NPU_BASE + bnn_cfg::REG_L1_CONV, bnn_cfg::l1_conv(bwl.L));
+         write(NPU_BASE + bnn_cfg::REG_L1_CHAN, bnn_cfg::l1_chan(bwl.L));
+      end
       write(NPU_BASE + bnn_cfg::REG_C,     bwl.C);
       write(NPU_BASE + bnn_cfg::REG_G,     bwl.G);
       write(NPU_BASE + bnn_cfg::REG_D,     bwl.D);

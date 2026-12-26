@@ -22,10 +22,17 @@ class bnn_cfg extends uvm_object;
    localparam bit [15:0] REG_C      = 16'h4C, REG_G      = 16'h50, REG_D      = 16'h54;
    localparam bit [15:0] REG_WADDR  = 16'h58, REG_XADDR  = 16'h5C;
    localparam bit [15:0] REG_CTRL   = 16'h60, REG_STATUS = 16'h64;
-   localparam bit [15:0] REG_MODE   = 16'h68, REG_L1_SIZE = 16'h6C;
+   localparam bit [15:0] REG_MODE   = 16'h68, REG_L1_SIZE = 16'h6C, REG_L1_OUT = 16'h70;
+   localparam bit [15:0] REG_L1_CONV = 16'h74, REG_L1_CHAN = 16'h78, REG_L1_LIMITS = 16'h7C;
 
-   // first-layer unit (bnn_l1): maximum image width, channels, height of the tests
-   localparam int unsigned L1_W_MAX = 32, L1_CH_MAX = 64, L1_H_MAX = 64;
+   // first-layer unit (bnn_l1, bnn_accel): line buffer and weight RAM (bytes)
+   localparam int unsigned L1_LB = 8192, L1_PB = 4096;
+
+   // shape of a first-layer job (REG_BNN_L1_*), see rtl/bnn_l1.sv
+   typedef struct {
+      int unsigned W, H, CIN, KH, KW, S, PT, PL, Z, WO, HO, COUT;
+      bit          SGN;
+   } l1_shape_t;
 
    function new(string name = "bnn_cfg");
       super.new(name);
@@ -55,18 +62,46 @@ class bnn_cfg extends uvm_object;
    function int unsigned xchunks(int unsigned C, int unsigned D); return C * D;              endfunction
    function int unsigned obits(int unsigned G, int unsigned D);   return G * M * D;          endfunction
    function int unsigned owords(int unsigned G, int unsigned D);  return (obits(G, D) + 63) / 64; endfunction
-   // first-layer job: parameter words, image words, output words (one per
-   // output pixel), and the fields of REG_BNN_L1_SIZE
-   function int unsigned l1_pwords(int unsigned ch);   return (ch + 1) / 2;    endfunction
-   function int unsigned l1_xwords(int unsigned w, int unsigned h); return (w * h + 7) / 8; endfunction
-   function int unsigned l1_owords(int unsigned w, int unsigned h, bit pool);
-      return pool ? (w / 2) * (h / 2) : w * h;
+   // first-layer job: weight bytes per channel (TG), parameter words, image
+   // words, output words (ceil(COUT/64) per output pixel), register values
+   static function int unsigned l1_gpr(l1_shape_t s); return (s.KW * s.CIN + 7) / 8; endfunction
+   static function int unsigned l1_tg(l1_shape_t s);  return s.KH * l1_gpr(s);      endfunction
+   static function int unsigned l1_cg(l1_shape_t s);  return (s.COUT + 63) / 64;     endfunction
+   static function int unsigned l1_pwords(l1_shape_t s);
+      return (s.COUT + 1) / 2 + (s.COUT * l1_tg(s) + 7) / 8;
    endfunction
-   static function int unsigned l1_w(logic [31:0] size);  return size[5:0];   endfunction
-   static function int unsigned l1_h(logic [31:0] size);  return size[17:8];  endfunction
-   static function int unsigned l1_ch(logic [31:0] size); return size[30:24]; endfunction
-   static function logic [31:0] l1_size(int unsigned w, int unsigned h, int unsigned ch);
-      return {1'b0, 7'(ch), 6'b0, 10'(h), 2'b0, 6'(w)};
+   static function int unsigned l1_xwords(l1_shape_t s); return (s.W * s.H * s.CIN + 7) / 8; endfunction
+   static function int unsigned l1_owords(l1_shape_t s); return s.WO * s.HO * l1_cg(s);     endfunction
+   static function int unsigned one_min(int unsigned v); return (v == 0) ? 1 : v;          endfunction
+   // register values of a shape, and the shape of register values
+   static function logic [31:0] l1_size(l1_shape_t s); return {4'b0, 12'(s.H), 4'b0, 12'(s.W)};   endfunction
+   static function logic [31:0] l1_out(l1_shape_t s);  return {4'b0, 12'(s.HO), 4'b0, 12'(s.WO)}; endfunction
+   static function logic [31:0] l1_conv(l1_shape_t s);
+      return {5'b0, 3'(s.Z), 1'b0, 3'(s.PL), 1'b0, 3'(s.PT), 1'b0, 3'(s.S), 1'b0, 3'(s.KW),
+              1'b0, 3'(s.KH), s.SGN, 3'(s.CIN)};
+   endfunction
+   static function logic [31:0] l1_chan(l1_shape_t s); return {23'b0, 9'(s.COUT)}; endfunction
+   static function l1_shape_t l1_decode(logic [31:0] size, logic [31:0] out, logic [31:0] conv,
+                                        logic [31:0] chan);
+      l1_shape_t s;
+      s.W   = size[11:0];  s.H = size[27:16];  s.WO = out[11:0];  s.HO = out[27:16];
+      s.CIN = one_min(conv[2:0]);  s.SGN = conv[3];  s.KH = one_min(conv[6:4]);
+      s.KW  = one_min(conv[10:8]); s.S = one_min(conv[14:12]);  s.PT = conv[18:16];
+      s.PL  = conv[22:20];  s.Z = one_min(conv[26:24]);  s.COUT = one_min(chan[8:0]);
+      return s;
+   endfunction
+   // the shape is within the limits of the unit
+   function bit l1_ok(l1_shape_t s);
+      return s.W >= 1 && s.W <= 4095 && s.H >= 1 && s.H <= 4095 && s.WO >= 1 && s.WO <= 4095 &&
+             s.HO >= 1 && s.HO <= 4095 && s.CIN <= 4 && s.KH <= 7 && s.KW <= 7 && s.S <= 4 &&
+             s.Z <= 4 && s.PT <= 7 && s.PL <= 7 && s.COUT >= 1 && s.COUT <= 256 &&
+             ((s.Z - 1) * s.S + s.KH) * s.W * s.CIN <= L1_LB - 8 &&
+             ((s.COUT + M - 1) / M) * l1_tg(s) <= L1_PB / M;
+   endfunction
+   // 3x3 conv shapes as in a network ("same" padding), output size
+   static function int unsigned l1_osize(int unsigned n, int unsigned k, int unsigned st,
+                                          int unsigned p, int unsigned z);
+      return (n + 2 * p < k) ? 0 : ((n + 2 * p - k) / st + 1) / z;
    endfunction
    // limits of a job in the tests: largest C (OS: input buffer of BETA_MAX =
    // 1024 bits; otherwise 31, the bound of bnn_workload) and largest D (WS: R

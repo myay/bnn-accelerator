@@ -26,6 +26,11 @@
 //   XBUF = 1 (WS, input buffer in the core): inputs only for group 0.
 //   WBUF = 1 (OS, weight buffer in the core): weight block only for column 0.
 //
+//   cfg_wdbl_i (WS, latched at the start): every weight chunk twice. The
+//   weight block holds C/2 chunks per neuron; chunk c of the job is chunk
+//   c/2 of the block (the skip padding of the sliding-window unit, which
+//   sends every input chunk twice). C must be even.
+//
 //   All transfers must be multiples of 8 bytes (the DMA is aligned):
 //   N >= 64, or M*N, C*N, D*N and the threshold part multiples of 64.
 // ============================================================================
@@ -45,6 +50,7 @@ module bnn_desc_gen #(
    input  logic [15:0] cfg_chunks_i,  // C
    input  logic [15:0] cfg_groups_i,  // G
    input  logic [15:0] cfg_cols_i,    // D
+   input  logic        cfg_wdbl_i,    // WS: every weight chunk twice
    input  logic [31:0] w_addr_i,
    input  logic [31:0] x_addr_i,
 
@@ -62,9 +68,10 @@ module bnn_desc_gen #(
    localparam int unsigned TCB = TC * CB;
 
    logic [15:0] C, G, D;
+   logic        wdbl_q;
    logic [31:0] w_base_q, x_base_q;
    logic [31:0] gb;              // bytes per group in the weight block
-   assign gb = TCB + 32'(C) * M * CB;
+   assign gb = TCB + 32'(wdbl_q ? (C >> 1) : C) * M * CB;
 
    // loop state: OS (d, part), WS (g, c, part); part 0 = first, 1 = second
    logic        active_q;
@@ -74,10 +81,10 @@ module bnn_desc_gen #(
    // latch the layer at the start (the registers may change during the job)
    always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-         C <= '0;  G <= '0;  D <= '0;
+         C <= '0;  G <= '0;  D <= '0;  wdbl_q <= 1'b0;
          w_base_q <= '0;  x_base_q <= '0;
       end else if (start_i && !active_q) begin
-         C <= cfg_chunks_i;  G <= cfg_groups_i;  D <= cfg_cols_i;
+         C <= cfg_chunks_i;  G <= cfg_groups_i;  D <= cfg_cols_i;  wdbl_q <= WS && cfg_wdbl_i;
          w_base_q <= w_addr_i;  x_base_q <= x_addr_i;
       end
    end
@@ -96,7 +103,8 @@ module bnn_desc_gen #(
          end
       end else begin
          if (!part_q) begin            // weights of group g, chunk c
-            addr = w_base_q + 32'(i0_q) * gb + ((i1_q == 0) ? 32'd0 : TCB + 32'(i1_q) * M * CB);
+            addr = w_base_q + 32'(i0_q) * gb +
+                   ((i1_q == 0) ? 32'd0 : TCB + 32'(wdbl_q ? (i1_q >> 1) : i1_q) * M * CB);
             len  = ((i1_q == 0) ? TCB : 32'd0) + M * CB;
          end else begin                // inputs, chunk c of all columns
             addr = x_base_q + 32'(i1_q) * D * CB;

@@ -129,8 +129,9 @@ addrmap npu_wrapper_regs {
     // output bytes, _CTRL); then write REG_BNN_CTRL.start. The job is complete
     // when REG_WDMA_STATUS.done = 1 (interrupt with REG_IRQ_EN.done).
     // A first-layer job (REG_BNN_MODE.mode = 1, bnn_l1): parameters at
-    // REG_BNN_WADDR, image at REG_BNN_XADDR, size in REG_BNN_L1_SIZE; the
-    // write DMA gets one 64-bit word per output pixel.
+    // REG_BNN_WADDR, image at REG_BNN_XADDR (input SRAM), shape in
+    // REG_BNN_L1_*; the write DMA gets the output feature map,
+    // ceil(COUT/64) words per output pixel.
     // ========================================================================
     reg {
         name = "BNN Identification";
@@ -145,7 +146,7 @@ addrmap npu_wrapper_regs {
         desc = "Synthesis parameters of the accelerator.";
         field { name = "M"; desc = "computing units (neurons per group)";             hw=w; sw=r; } m[7:0];
         field { name = "N"; desc = "XNOR gates per unit (bits per chunk)";            hw=w; sw=r; } n[19:8];
-        field { name = "L1 Max Width"; desc = "first-layer unit: maximum image width (0: no first-layer unit)"; hw=w; sw=r; } l1_wmax[27:20];
+        field { name = "L1 Version"; desc = "first-layer unit: 0 none, 2 general (REG_BNN_L1_*)"; hw=w; sw=r; } l1_ver[27:20];
     } REG_BNN_CONFIG @0x44;
 
     reg {
@@ -205,23 +206,63 @@ addrmap npu_wrapper_regs {
         desc = "Kind of the next job, latched at REG_BNN_CTRL.start.";
         field {
             name = "Mode";
-            desc = "0: layer job of the core (C, G, D); 1: first-layer job (REG_BNN_L1_SIZE).";
+            desc = "0: layer job of the core (C, G, D); 1: first-layer job (REG_BNN_L1_*).";
             hw=r; sw=rw;
         } mode[0:0] = 1'b0;
         field {
             name = "Pool";
-            desc = "First-layer job: 1 = 2x2 max-pool before the threshold (one output word per 2x2 window; an odd last row or column is dropped).";
+            desc = "Layer job: 1 = max-pool (OR) of the output columns, see the pooling unit. Not used by a first-layer job (REG_BNN_L1_CONV.pool).";
             hw=r; sw=rw;
         } pool[1:1] = 1'b0;
     } REG_BNN_MODE @0x68;
 
+    // First-layer job (bnn_l1):
+    //   s[c](cy,cx) = sum over ky, kx, ch of (w ? +p : -p), p = x(cy*S+ky-PT, cx*S+kx-PL, ch)
+    //   out[c](oy,ox) = inv[c] XOR (max of s[c] over the Z x Z pool window > T[c])
+    // Parameters: thresholds, 32 bits per channel ({inv, 7'b0, T[23:0]}, two
+    // per 64-bit word), then the weights: KH * ceil(KW*CIN/8) bytes per
+    // channel (byte ky*GPR+g: taps 8g..8g+7 of kernel row ky, tap = kx*CIN+ch).
+    // Image: bytes (y*W + x)*CIN + ch, 8 per word. Output: ceil(COUT/64)
+    // words per output pixel, raster order, channel c in bit c%64 of word c/64.
     reg {
-        name = "BNN First-Layer Size";
-        desc = "First-layer job: 3x3 convolution (stride 1, zero border) of an 8-bit image with +-1 weights, threshold per channel. Parameters: 32 bits per channel ({T[15:0], 7'b0, w[8:0]}, two channels per 64-bit word), image: pixels row by row, 8 per word.";
-        field { name = "Width";    desc = "image width, 1 .. REG_BNN_CONFIG.l1_wmax (pool: >= 2)"; hw=r; sw=rw; } width[5:0] = 6'd28;
-        field { name = "Height";   desc = "image height, 1 .. 1023 (pool: >= 2)";                  hw=r; sw=rw; } height[17:8] = 10'd28;
-        field { name = "Channels"; desc = "output channels, 1 .. 64 (bit c of an output word = channel c)"; hw=r; sw=rw; } chan[30:24] = 7'd64;
+        name = "BNN First-Layer Image Size";
+        desc = "First-layer job: size of the input image (8-bit pixels with CIN channels).";
+        field { name = "Width";  desc = "image width W, 1 .. 4095";  hw=r; sw=rw; } width[11:0]  = 12'd28;
+        field { name = "Height"; desc = "image height H, 1 .. 4095"; hw=r; sw=rw; } height[27:16] = 12'd28;
     } REG_BNN_L1_SIZE @0x6C;
+
+    reg {
+        name = "BNN First-Layer Output Size";
+        desc = "First-layer job: size of the output feature map (after the pool), e.g. floor((floor((W + 2*PL - KW)/S) + 1)/Z). Pixels outside the image count as 0, so the output may also cover a border at the bottom and the right.";
+        field { name = "Width";  desc = "output width WO, 1 .. 4095";  hw=r; sw=rw; } width[11:0]  = 12'd14;
+        field { name = "Height"; desc = "output height HO, 1 .. 4095"; hw=r; sw=rw; } height[27:16] = 12'd14;
+    } REG_BNN_L1_OUT @0x70;
+
+    reg {
+        name = "BNN First-Layer Convolution";
+        desc = "First-layer job: shape of the convolution. A value 0 in cin, kh, kw, stride or pool counts as 1. Limits: ((pool-1)*stride + kh) * W * cin <= REG_BNN_L1_LIMITS.lb_bytes - 8, ceil(COUT/M) * kh * ceil(kw*cin/8) <= REG_BNN_L1_LIMITS.wdepth.";
+        field { name = "Input Channels"; desc = "channels per pixel CIN, 1 .. 4";              hw=r; sw=rw; } cin[2:0]    = 3'd1;
+        field { name = "Signed";         desc = "1: pixels are signed (-128 .. 127), 0: unsigned (0 .. 255)"; hw=r; sw=rw; } sgn[3:3] = 1'b0;
+        field { name = "Kernel Height";  desc = "KH, 1 .. 7";                                   hw=r; sw=rw; } kh[6:4]     = 3'd3;
+        field { name = "Kernel Width";   desc = "KW, 1 .. 7";                                   hw=r; sw=rw; } kw[10:8]    = 3'd3;
+        field { name = "Stride";         desc = "S, 1 .. 4";                                    hw=r; sw=rw; } stride[14:12] = 3'd1;
+        field { name = "Padding Top";    desc = "PT: zero rows above the image, 0 .. 7";        hw=r; sw=rw; } pad_t[18:16] = 3'd1;
+        field { name = "Padding Left";   desc = "PL: zero columns left of the image, 0 .. 7";   hw=r; sw=rw; } pad_l[22:20] = 3'd1;
+        field { name = "Pool";           desc = "Z: max-pool window and stride, 1 (none) .. 4"; hw=r; sw=rw; } pool[26:24] = 3'd2;
+    } REG_BNN_L1_CONV @0x74;
+
+    reg {
+        name = "BNN First-Layer Channels";
+        desc = "First-layer job: output channels.";
+        field { name = "Output Channels"; desc = "COUT, 1 .. 256"; hw=r; sw=rw; } cout[8:0] = 9'd64;
+    } REG_BNN_L1_CHAN @0x78;
+
+    reg {
+        name = "BNN First-Layer Limits";
+        desc = "Sizes of the first-layer unit.";
+        field { name = "Line Buffer"; desc = "line buffer in bytes";                                 hw=w; sw=r; } lb_bytes[15:0];
+        field { name = "Weight Depth"; desc = "weight RAM entries per lane: ceil(COUT/M) * KH * ceil(KW*CIN/8) must not exceed it"; hw=w; sw=r; } wdepth[31:16];
+    } REG_BNN_L1_LIMITS @0x7C;
 };
 
 // peakrdl regblock soc/regs/npu_wrapper_regs.rdl --cpuif axi4-lite-flat -o soc/regs/generated/  (scripts/gen_regs.sh)

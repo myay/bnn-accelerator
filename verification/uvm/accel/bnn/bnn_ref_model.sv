@@ -22,7 +22,7 @@ class bnn_ref_model extends npu_ref_model;
 
    // register offsets of the BNN core (npu_wrapper_regs.rdl)
    localparam bit [15:0] REG_C = bnn_cfg::REG_C, REG_G = bnn_cfg::REG_G, REG_D = bnn_cfg::REG_D;
-   localparam bit [15:0] REG_MODE = bnn_cfg::REG_MODE, REG_L1_SIZE = bnn_cfg::REG_L1_SIZE;
+   localparam bit [15:0] REG_MODE = bnn_cfg::REG_MODE;
 
    bnn_cfg cfg;
 
@@ -37,37 +37,49 @@ class bnn_ref_model extends npu_ref_model;
       return ch;
    endfunction
 
-   // first-layer job
+   // shape of a first-layer job from its registers
+   static function bnn_cfg::l1_shape_t l1_shape(npu_job job);
+      return bnn_cfg::l1_decode(job.regs[bnn_cfg::REG_L1_SIZE], job.regs[bnn_cfg::REG_L1_OUT],
+                                job.regs[bnn_cfg::REG_L1_CONV], job.regs[bnn_cfg::REG_L1_CHAN]);
+   endfunction
+
+   // first-layer job (rtl/bnn_l1.sv), from the parameter and image words
    function npu_words_t predict_l1(npu_job job, npu_words_t in);
       npu_words_t  out;
-      logic [31:0] sz   = job.regs[REG_L1_SIZE];
-      bit          pool = job.regs[REG_MODE][1];
-      int unsigned W = bnn_cfg::l1_w(sz), H = bnn_cfg::l1_h(sz), CH = bnn_cfg::l1_ch(sz);
-      int unsigned np = cfg.l1_pwords(CH), wo = pool ? W / 2 : W, ho = pool ? H / 2 : H;
-      if (in.size() != np + cfg.l1_xwords(W, H))
+      bnn_cfg::l1_shape_t L = l1_shape(job);
+      int unsigned np = bnn_cfg::l1_pwords(L), tw = (L.COUT + 1) / 2, gpr = bnn_cfg::l1_gpr(L);
+      int unsigned tg = bnn_cfg::l1_tg(L), cg = bnn_cfg::l1_cg(L);
+      if (in.size() != np + bnn_cfg::l1_xwords(L))
         `uvm_error("BNN_REF", $sformatf("first layer: %0d input words, expected %0d", in.size(),
-                                        np + cfg.l1_xwords(W, H)))
-      for (int unsigned oy = 0; oy < ho; oy++)
-        for (int unsigned ox = 0; ox < wo; ox++) begin
-           bit [63:0] word = '0;
-           for (int unsigned c = 0; c < CH; c++) begin
+                                        np + bnn_cfg::l1_xwords(L)))
+      for (int unsigned oy = 0; oy < L.HO; oy++)
+        for (int unsigned ox = 0; ox < L.WO; ox++) begin
+           bit [63:0] word [4];
+           foreach (word[k]) word[k] = '0;
+           for (int unsigned c = 0; c < L.COUT; c++) begin
               logic [31:0] p = in[c / 2][32 * (c % 2) +: 32];
-              int best = -100000, thr = int'($signed(p[31:16]));
-              for (int unsigned q = 0; q < (pool ? 4 : 1); q++) begin
-                 int y = pool ? 2 * oy + q / 2 : oy, x = pool ? 2 * ox + q % 2 : ox, s = 0;
-                 for (int k = 0; k < 9; k++) begin
-                    int iy = y + k / 3 - 1, ix = x + k % 3 - 1;
-                    if (iy >= 0 && iy < int'(H) && ix >= 0 && ix < int'(W)) begin
-                       int unsigned pi = iy * W + ix;
-                       int pix = int'(in[np + pi / 8][8 * (pi % 8) +: 8]);
-                       s += p[k] ? pix : -pix;
-                    end
-                 end
-                 if (s > best) best = s;
-              end
-              word[c] = (best > thr);
+              int best = -(1 << 30), thr = int'($signed(p[23:0]));
+              for (int unsigned qy = 0; qy < L.Z; qy++)
+                for (int unsigned qx = 0; qx < L.Z; qx++) begin
+                   int s = 0;
+                   for (int unsigned ky = 0; ky < L.KH; ky++)
+                     for (int unsigned t = 0; t < L.KW * L.CIN; t++) begin
+                        int iy = int'((oy * L.Z + qy) * L.S + ky) - int'(L.PT);
+                        int ix = int'((ox * L.Z + qx) * L.S + t / L.CIN) - int'(L.PL);
+                        if (iy >= 0 && iy < int'(L.H) && ix >= 0 && ix < int'(L.W)) begin
+                           int unsigned bi = (iy * L.W + ix) * L.CIN + t % L.CIN;   // image byte
+                           int unsigned wi = c * tg + ky * gpr + t / 8;              // weight byte
+                           logic [7:0] b = in[np + bi / 8][8 * (bi % 8) +: 8];
+                           logic [7:0] w = in[tw + wi / 8][8 * (wi % 8) +: 8];
+                           int pv = L.SGN ? int'($signed(b)) : int'(b);
+                           s += w[t % 8] ? pv : -pv;
+                        end
+                     end
+                   if (s > best) best = s;
+                end
+              word[c / 64][c % 64] = p[31] ^ (best > thr);
            end
-           out.push_back(word);
+           for (int unsigned k = 0; k < cg; k++) out.push_back(word[k]);
         end
       return out;
    endfunction

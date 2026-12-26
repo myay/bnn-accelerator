@@ -246,6 +246,10 @@ module npu_wrapper_regs (
         logic REG_BNN_STATUS;
         logic REG_BNN_MODE;
         logic REG_BNN_L1_SIZE;
+        logic REG_BNN_L1_OUT;
+        logic REG_BNN_L1_CONV;
+        logic REG_BNN_L1_CHAN;
+        logic REG_BNN_L1_LIMITS;
     } decoded_reg_strb_t;
     decoded_reg_strb_t decoded_reg_strb;
     logic decoded_err;
@@ -281,6 +285,10 @@ module npu_wrapper_regs (
         decoded_reg_strb.REG_BNN_STATUS = cpuif_req_masked & (cpuif_addr == 7'h64) & !cpuif_req_is_wr;
         decoded_reg_strb.REG_BNN_MODE = cpuif_req_masked & (cpuif_addr == 7'h68);
         decoded_reg_strb.REG_BNN_L1_SIZE = cpuif_req_masked & (cpuif_addr == 7'h6c);
+        decoded_reg_strb.REG_BNN_L1_OUT = cpuif_req_masked & (cpuif_addr == 7'h70);
+        decoded_reg_strb.REG_BNN_L1_CONV = cpuif_req_masked & (cpuif_addr == 7'h74);
+        decoded_reg_strb.REG_BNN_L1_CHAN = cpuif_req_masked & (cpuif_addr == 7'h78);
+        decoded_reg_strb.REG_BNN_L1_LIMITS = cpuif_req_masked & (cpuif_addr == 7'h7c) & !cpuif_req_is_wr;
         decoded_err = '0;
     end
 
@@ -413,18 +421,64 @@ module npu_wrapper_regs (
         } REG_BNN_MODE;
         struct {
             struct {
-                logic [5:0] next;
+                logic [11:0] next;
                 logic load_next;
             } width;
             struct {
-                logic [9:0] next;
+                logic [11:0] next;
                 logic load_next;
             } height;
-            struct {
-                logic [6:0] next;
-                logic load_next;
-            } chan;
         } REG_BNN_L1_SIZE;
+        struct {
+            struct {
+                logic [11:0] next;
+                logic load_next;
+            } width;
+            struct {
+                logic [11:0] next;
+                logic load_next;
+            } height;
+        } REG_BNN_L1_OUT;
+        struct {
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } cin;
+            struct {
+                logic next;
+                logic load_next;
+            } sgn;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } kh;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } kw;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } stride;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } pad_t;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } pad_l;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } pool;
+        } REG_BNN_L1_CONV;
+        struct {
+            struct {
+                logic [8:0] next;
+                logic load_next;
+            } cout;
+        } REG_BNN_L1_CHAN;
     } field_combo_t;
     field_combo_t field_combo;
 
@@ -526,15 +580,51 @@ module npu_wrapper_regs (
         } REG_BNN_MODE;
         struct {
             struct {
-                logic [5:0] value;
+                logic [11:0] value;
             } width;
             struct {
-                logic [9:0] value;
+                logic [11:0] value;
             } height;
-            struct {
-                logic [6:0] value;
-            } chan;
         } REG_BNN_L1_SIZE;
+        struct {
+            struct {
+                logic [11:0] value;
+            } width;
+            struct {
+                logic [11:0] value;
+            } height;
+        } REG_BNN_L1_OUT;
+        struct {
+            struct {
+                logic [2:0] value;
+            } cin;
+            struct {
+                logic value;
+            } sgn;
+            struct {
+                logic [2:0] value;
+            } kh;
+            struct {
+                logic [2:0] value;
+            } kw;
+            struct {
+                logic [2:0] value;
+            } stride;
+            struct {
+                logic [2:0] value;
+            } pad_t;
+            struct {
+                logic [2:0] value;
+            } pad_l;
+            struct {
+                logic [2:0] value;
+            } pool;
+        } REG_BNN_L1_CONV;
+        struct {
+            struct {
+                logic [8:0] value;
+            } cout;
+        } REG_BNN_L1_CHAN;
     } field_storage_t;
     field_storage_t field_storage;
 
@@ -1021,12 +1111,12 @@ module npu_wrapper_regs (
     assign hwif_out.REG_BNN_MODE.pool.value = field_storage.REG_BNN_MODE.pool.value;
     // Field: npu_wrapper_regs.REG_BNN_L1_SIZE.width
     always_comb begin
-        automatic logic [5:0] next_c;
+        automatic logic [11:0] next_c;
         automatic logic load_next_c;
         next_c = field_storage.REG_BNN_L1_SIZE.width.value;
         load_next_c = '0;
         if(decoded_reg_strb.REG_BNN_L1_SIZE && decoded_req_is_wr) begin // SW write
-            next_c = (field_storage.REG_BNN_L1_SIZE.width.value & ~decoded_wr_biten[5:0]) | (decoded_wr_data[5:0] & decoded_wr_biten[5:0]);
+            next_c = (field_storage.REG_BNN_L1_SIZE.width.value & ~decoded_wr_biten[11:0]) | (decoded_wr_data[11:0] & decoded_wr_biten[11:0]);
             load_next_c = '1;
         end
         field_combo.REG_BNN_L1_SIZE.width.next = next_c;
@@ -1034,7 +1124,7 @@ module npu_wrapper_regs (
     end
     always_ff @(posedge clk) begin
         if(rst) begin
-            field_storage.REG_BNN_L1_SIZE.width.value <= 6'h1c;
+            field_storage.REG_BNN_L1_SIZE.width.value <= 12'h1c;
         end else begin
             if(field_combo.REG_BNN_L1_SIZE.width.load_next) begin
                 field_storage.REG_BNN_L1_SIZE.width.value <= field_combo.REG_BNN_L1_SIZE.width.next;
@@ -1044,12 +1134,12 @@ module npu_wrapper_regs (
     assign hwif_out.REG_BNN_L1_SIZE.width.value = field_storage.REG_BNN_L1_SIZE.width.value;
     // Field: npu_wrapper_regs.REG_BNN_L1_SIZE.height
     always_comb begin
-        automatic logic [9:0] next_c;
+        automatic logic [11:0] next_c;
         automatic logic load_next_c;
         next_c = field_storage.REG_BNN_L1_SIZE.height.value;
         load_next_c = '0;
         if(decoded_reg_strb.REG_BNN_L1_SIZE && decoded_req_is_wr) begin // SW write
-            next_c = (field_storage.REG_BNN_L1_SIZE.height.value & ~decoded_wr_biten[17:8]) | (decoded_wr_data[17:8] & decoded_wr_biten[17:8]);
+            next_c = (field_storage.REG_BNN_L1_SIZE.height.value & ~decoded_wr_biten[27:16]) | (decoded_wr_data[27:16] & decoded_wr_biten[27:16]);
             load_next_c = '1;
         end
         field_combo.REG_BNN_L1_SIZE.height.next = next_c;
@@ -1057,7 +1147,7 @@ module npu_wrapper_regs (
     end
     always_ff @(posedge clk) begin
         if(rst) begin
-            field_storage.REG_BNN_L1_SIZE.height.value <= 10'h1c;
+            field_storage.REG_BNN_L1_SIZE.height.value <= 12'h1c;
         end else begin
             if(field_combo.REG_BNN_L1_SIZE.height.load_next) begin
                 field_storage.REG_BNN_L1_SIZE.height.value <= field_combo.REG_BNN_L1_SIZE.height.next;
@@ -1065,29 +1155,259 @@ module npu_wrapper_regs (
         end
     end
     assign hwif_out.REG_BNN_L1_SIZE.height.value = field_storage.REG_BNN_L1_SIZE.height.value;
-    // Field: npu_wrapper_regs.REG_BNN_L1_SIZE.chan
+    // Field: npu_wrapper_regs.REG_BNN_L1_OUT.width
     always_comb begin
-        automatic logic [6:0] next_c;
+        automatic logic [11:0] next_c;
         automatic logic load_next_c;
-        next_c = field_storage.REG_BNN_L1_SIZE.chan.value;
+        next_c = field_storage.REG_BNN_L1_OUT.width.value;
         load_next_c = '0;
-        if(decoded_reg_strb.REG_BNN_L1_SIZE && decoded_req_is_wr) begin // SW write
-            next_c = (field_storage.REG_BNN_L1_SIZE.chan.value & ~decoded_wr_biten[30:24]) | (decoded_wr_data[30:24] & decoded_wr_biten[30:24]);
+        if(decoded_reg_strb.REG_BNN_L1_OUT && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_OUT.width.value & ~decoded_wr_biten[11:0]) | (decoded_wr_data[11:0] & decoded_wr_biten[11:0]);
             load_next_c = '1;
         end
-        field_combo.REG_BNN_L1_SIZE.chan.next = next_c;
-        field_combo.REG_BNN_L1_SIZE.chan.load_next = load_next_c;
+        field_combo.REG_BNN_L1_OUT.width.next = next_c;
+        field_combo.REG_BNN_L1_OUT.width.load_next = load_next_c;
     end
     always_ff @(posedge clk) begin
         if(rst) begin
-            field_storage.REG_BNN_L1_SIZE.chan.value <= 7'h40;
+            field_storage.REG_BNN_L1_OUT.width.value <= 12'he;
         end else begin
-            if(field_combo.REG_BNN_L1_SIZE.chan.load_next) begin
-                field_storage.REG_BNN_L1_SIZE.chan.value <= field_combo.REG_BNN_L1_SIZE.chan.next;
+            if(field_combo.REG_BNN_L1_OUT.width.load_next) begin
+                field_storage.REG_BNN_L1_OUT.width.value <= field_combo.REG_BNN_L1_OUT.width.next;
             end
         end
     end
-    assign hwif_out.REG_BNN_L1_SIZE.chan.value = field_storage.REG_BNN_L1_SIZE.chan.value;
+    assign hwif_out.REG_BNN_L1_OUT.width.value = field_storage.REG_BNN_L1_OUT.width.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_OUT.height
+    always_comb begin
+        automatic logic [11:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_OUT.height.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_OUT && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_OUT.height.value & ~decoded_wr_biten[27:16]) | (decoded_wr_data[27:16] & decoded_wr_biten[27:16]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_OUT.height.next = next_c;
+        field_combo.REG_BNN_L1_OUT.height.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_OUT.height.value <= 12'he;
+        end else begin
+            if(field_combo.REG_BNN_L1_OUT.height.load_next) begin
+                field_storage.REG_BNN_L1_OUT.height.value <= field_combo.REG_BNN_L1_OUT.height.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_OUT.height.value = field_storage.REG_BNN_L1_OUT.height.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CONV.cin
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CONV.cin.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CONV && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CONV.cin.value & ~decoded_wr_biten[2:0]) | (decoded_wr_data[2:0] & decoded_wr_biten[2:0]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CONV.cin.next = next_c;
+        field_combo.REG_BNN_L1_CONV.cin.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CONV.cin.value <= 3'h1;
+        end else begin
+            if(field_combo.REG_BNN_L1_CONV.cin.load_next) begin
+                field_storage.REG_BNN_L1_CONV.cin.value <= field_combo.REG_BNN_L1_CONV.cin.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CONV.cin.value = field_storage.REG_BNN_L1_CONV.cin.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CONV.sgn
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CONV.sgn.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CONV && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CONV.sgn.value & ~decoded_wr_biten[3:3]) | (decoded_wr_data[3:3] & decoded_wr_biten[3:3]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CONV.sgn.next = next_c;
+        field_combo.REG_BNN_L1_CONV.sgn.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CONV.sgn.value <= 1'h0;
+        end else begin
+            if(field_combo.REG_BNN_L1_CONV.sgn.load_next) begin
+                field_storage.REG_BNN_L1_CONV.sgn.value <= field_combo.REG_BNN_L1_CONV.sgn.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CONV.sgn.value = field_storage.REG_BNN_L1_CONV.sgn.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CONV.kh
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CONV.kh.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CONV && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CONV.kh.value & ~decoded_wr_biten[6:4]) | (decoded_wr_data[6:4] & decoded_wr_biten[6:4]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CONV.kh.next = next_c;
+        field_combo.REG_BNN_L1_CONV.kh.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CONV.kh.value <= 3'h3;
+        end else begin
+            if(field_combo.REG_BNN_L1_CONV.kh.load_next) begin
+                field_storage.REG_BNN_L1_CONV.kh.value <= field_combo.REG_BNN_L1_CONV.kh.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CONV.kh.value = field_storage.REG_BNN_L1_CONV.kh.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CONV.kw
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CONV.kw.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CONV && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CONV.kw.value & ~decoded_wr_biten[10:8]) | (decoded_wr_data[10:8] & decoded_wr_biten[10:8]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CONV.kw.next = next_c;
+        field_combo.REG_BNN_L1_CONV.kw.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CONV.kw.value <= 3'h3;
+        end else begin
+            if(field_combo.REG_BNN_L1_CONV.kw.load_next) begin
+                field_storage.REG_BNN_L1_CONV.kw.value <= field_combo.REG_BNN_L1_CONV.kw.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CONV.kw.value = field_storage.REG_BNN_L1_CONV.kw.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CONV.stride
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CONV.stride.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CONV && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CONV.stride.value & ~decoded_wr_biten[14:12]) | (decoded_wr_data[14:12] & decoded_wr_biten[14:12]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CONV.stride.next = next_c;
+        field_combo.REG_BNN_L1_CONV.stride.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CONV.stride.value <= 3'h1;
+        end else begin
+            if(field_combo.REG_BNN_L1_CONV.stride.load_next) begin
+                field_storage.REG_BNN_L1_CONV.stride.value <= field_combo.REG_BNN_L1_CONV.stride.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CONV.stride.value = field_storage.REG_BNN_L1_CONV.stride.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CONV.pad_t
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CONV.pad_t.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CONV && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CONV.pad_t.value & ~decoded_wr_biten[18:16]) | (decoded_wr_data[18:16] & decoded_wr_biten[18:16]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CONV.pad_t.next = next_c;
+        field_combo.REG_BNN_L1_CONV.pad_t.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CONV.pad_t.value <= 3'h1;
+        end else begin
+            if(field_combo.REG_BNN_L1_CONV.pad_t.load_next) begin
+                field_storage.REG_BNN_L1_CONV.pad_t.value <= field_combo.REG_BNN_L1_CONV.pad_t.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CONV.pad_t.value = field_storage.REG_BNN_L1_CONV.pad_t.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CONV.pad_l
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CONV.pad_l.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CONV && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CONV.pad_l.value & ~decoded_wr_biten[22:20]) | (decoded_wr_data[22:20] & decoded_wr_biten[22:20]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CONV.pad_l.next = next_c;
+        field_combo.REG_BNN_L1_CONV.pad_l.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CONV.pad_l.value <= 3'h1;
+        end else begin
+            if(field_combo.REG_BNN_L1_CONV.pad_l.load_next) begin
+                field_storage.REG_BNN_L1_CONV.pad_l.value <= field_combo.REG_BNN_L1_CONV.pad_l.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CONV.pad_l.value = field_storage.REG_BNN_L1_CONV.pad_l.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CONV.pool
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CONV.pool.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CONV && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CONV.pool.value & ~decoded_wr_biten[26:24]) | (decoded_wr_data[26:24] & decoded_wr_biten[26:24]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CONV.pool.next = next_c;
+        field_combo.REG_BNN_L1_CONV.pool.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CONV.pool.value <= 3'h2;
+        end else begin
+            if(field_combo.REG_BNN_L1_CONV.pool.load_next) begin
+                field_storage.REG_BNN_L1_CONV.pool.value <= field_combo.REG_BNN_L1_CONV.pool.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CONV.pool.value = field_storage.REG_BNN_L1_CONV.pool.value;
+    // Field: npu_wrapper_regs.REG_BNN_L1_CHAN.cout
+    always_comb begin
+        automatic logic [8:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.REG_BNN_L1_CHAN.cout.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.REG_BNN_L1_CHAN && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.REG_BNN_L1_CHAN.cout.value & ~decoded_wr_biten[8:0]) | (decoded_wr_data[8:0] & decoded_wr_biten[8:0]);
+            load_next_c = '1;
+        end
+        field_combo.REG_BNN_L1_CHAN.cout.next = next_c;
+        field_combo.REG_BNN_L1_CHAN.cout.load_next = load_next_c;
+    end
+    always_ff @(posedge clk) begin
+        if(rst) begin
+            field_storage.REG_BNN_L1_CHAN.cout.value <= 9'h40;
+        end else begin
+            if(field_combo.REG_BNN_L1_CHAN.cout.load_next) begin
+                field_storage.REG_BNN_L1_CHAN.cout.value <= field_combo.REG_BNN_L1_CHAN.cout.next;
+            end
+        end
+    end
+    assign hwif_out.REG_BNN_L1_CHAN.cout.value = field_storage.REG_BNN_L1_CHAN.cout.value;
 
     //--------------------------------------------------------------------------
     // Write response
@@ -1144,7 +1464,7 @@ module npu_wrapper_regs (
         if(rd_mux_addr == 7'h44) begin
             readback_data_var[7:0] = hwif_in.REG_BNN_CONFIG.m.next;
             readback_data_var[19:8] = hwif_in.REG_BNN_CONFIG.n.next;
-            readback_data_var[27:20] = hwif_in.REG_BNN_CONFIG.l1_wmax.next;
+            readback_data_var[27:20] = hwif_in.REG_BNN_CONFIG.l1_ver.next;
         end
         if(rd_mux_addr == 7'h48) begin
             readback_data_var[7:0] = hwif_in.REG_BNN_LIMITS.max_cols.next;
@@ -1174,9 +1494,29 @@ module npu_wrapper_regs (
             readback_data_var[1] = field_storage.REG_BNN_MODE.pool.value;
         end
         if(rd_mux_addr == 7'h6c) begin
-            readback_data_var[5:0] = field_storage.REG_BNN_L1_SIZE.width.value;
-            readback_data_var[17:8] = field_storage.REG_BNN_L1_SIZE.height.value;
-            readback_data_var[30:24] = field_storage.REG_BNN_L1_SIZE.chan.value;
+            readback_data_var[11:0] = field_storage.REG_BNN_L1_SIZE.width.value;
+            readback_data_var[27:16] = field_storage.REG_BNN_L1_SIZE.height.value;
+        end
+        if(rd_mux_addr == 7'h70) begin
+            readback_data_var[11:0] = field_storage.REG_BNN_L1_OUT.width.value;
+            readback_data_var[27:16] = field_storage.REG_BNN_L1_OUT.height.value;
+        end
+        if(rd_mux_addr == 7'h74) begin
+            readback_data_var[2:0] = field_storage.REG_BNN_L1_CONV.cin.value;
+            readback_data_var[3] = field_storage.REG_BNN_L1_CONV.sgn.value;
+            readback_data_var[6:4] = field_storage.REG_BNN_L1_CONV.kh.value;
+            readback_data_var[10:8] = field_storage.REG_BNN_L1_CONV.kw.value;
+            readback_data_var[14:12] = field_storage.REG_BNN_L1_CONV.stride.value;
+            readback_data_var[18:16] = field_storage.REG_BNN_L1_CONV.pad_t.value;
+            readback_data_var[22:20] = field_storage.REG_BNN_L1_CONV.pad_l.value;
+            readback_data_var[26:24] = field_storage.REG_BNN_L1_CONV.pool.value;
+        end
+        if(rd_mux_addr == 7'h78) begin
+            readback_data_var[8:0] = field_storage.REG_BNN_L1_CHAN.cout.value;
+        end
+        if(rd_mux_addr == 7'h7c) begin
+            readback_data_var[15:0] = hwif_in.REG_BNN_L1_LIMITS.lb_bytes.next;
+            readback_data_var[31:16] = hwif_in.REG_BNN_L1_LIMITS.wdepth.next;
         end
         readback_data = readback_data_var;
         readback_done = decoded_req & ~decoded_req_is_wr;

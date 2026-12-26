@@ -1,60 +1,86 @@
 // ============================================================================
 // Module: bnn_l1
 // First-layer unit of the BNN accelerator: the first layer of a BNN, whose
-// inputs are not binary (8-bit image pixels), in one job:
+// inputs are not binary (8-bit pixels with up to CIN_MAX channels), in one job:
 //
-//   s[c](y,x) = sum over the 3x3 neighbourhood k of (w[c][k] ? +p : -p)
-//               (stride 1, pixels outside the image count as 0)
-//   pool = 0:  out[c](y,x)   = s[c](y,x) > T[c]
-//   pool = 1:  out[c](py,px) = max of s[c] over the 2x2 window at (2py,2px) > T[c]
+//   s[c](cy,cx) = sum over ky < KH, kx < KW, ch < CIN of
+//                    (w[c][ky][kx][ch] ? +p : -p),  p = x(iy, ix, ch),
+//                    iy = cy*S + ky - PT,  ix = cx*S + kx - PL
+//                 (pixels outside the image count as 0)
+//   out[c](oy,ox) = inv[c] XOR ( max of s[c](oy*Z+qy, ox*Z+qx) over qy, qx < Z  >  T[c] )
 //
-// p: pixel, 8 bits unsigned; w[c][k]: weight +1 (bit 1) or -1 (bit 0);
-// T[c]: 16-bit signed threshold. With pooling, an odd last row or column is
-// dropped (floor). Limits: 1 <= width <= W_MAX, 1 <= height <= 1023 (pool:
-// width, height >= 2), 1 <= channels <= 64.
+// p: 8 bits, unsigned (0..255) or signed (-128..127, cfg_sgn_i); w: +1 (bit 1)
+// or -1 (bit 0); T[c]: 24-bit signed threshold; inv[c]: invert the output bit
+// (e.g. a negative batch-norm scale after a max-pool); Z: max-pool window
+// and stride (1 = no pooling); S: stride of the convolution; PT, PL: zero
+// padding at the top and the left. The output size WO x HO is given (the
+// software computes it, e.g. floor((floor((W + 2*PL - KW)/S) + 1)/Z)), so
+// any padding at the bottom and the right is just the zero outside the image.
+//
+// Limits: CIN 1..4, KH, KW 1..7, S 1..4, Z 1..4, PT, PL 0..7, COUT 1..256,
+// W, H, WO, HO 1..4095, and
+//   line buffer:  ((Z-1)*S + KH) * W * CIN <= LB_BYTES - 8   (rows of a band)
+//   parameters:   ceil(COUT/M) * KH * ceil(KW*CIN/8) <= PB_BYTES / M
 //
 // Memory and streams:
-//   parameters (p_addr_i, first read DMA, s_*): one descriptor; 32 bits per channel, two
-//     channels per 64-bit word (channel 2j in bits 31:0 of word j):
-//       bits 8:0   w[c][k], k = 3*kh + kw (kh, kw: row and column, 0..2)
-//       bits 31:16 T[c]
-//   image (x_addr_i, second read DMA, sx_*): pixels row by row, 8 per word
-//     (pixel 8j+b in bits 8b+7:8b of word j), ceil(width*height/8) words.
+//   parameters (p_addr_i, first read DMA, s_*): one descriptor:
+//     thresholds: 32 bits per channel, two channels per 64-bit word (channel
+//       2j in bits 31:0 of word j): bits 23:0 = T[c] (signed), bit 31 = inv[c]
+//     weights (after the thresholds, from the next word): KH * GPR bytes per
+//       channel, GPR = ceil(KW*CIN/8), bytes of all channels one after the
+//       other (byte b in bits 8*(b%8)+7.. of word b/8): byte ky*GPR+g of
+//       channel c holds the taps t = 8g .. 8g+7 of kernel row ky in bits 0..7,
+//       tap t = kx*CIN + ch (unused bits 0)
+//   image (x_addr_i, second read DMA, sx_*): pixels row by row, the CIN
+//     channels of a pixel one after the other, 8 bytes per word
+//     (byte b = (y*W + x)*CIN + ch in bits 8*(b%8)+7.. of word b/8).
 //     Requested in pieces (up to 32 words per descriptor): only words the
-//     ring buffer can take now. So the read DMA never holds a burst that the
-//     unit cannot accept, and the SRAM stays free for the write DMA (the
-//     result may be in the same SRAM as the image).
-//   output (m_*): one 64-bit word per output pixel (pool: per window), in
-//     raster order; bit c = channel c, bits >= channels are 0. m_last on the
-//     last word, which is held back until the whole image stream is taken:
-//     when the write DMA has the last word, the job is over (done_o in the
-//     cycle the last word is accepted, busy_o low after it), as for a layer
-//     job of the core. Image words after the last fetch are discarded at once.
+//     line buffer can take now. So the read DMA never holds a burst that the
+//     unit cannot accept, and the SRAM stays free for the write DMA.
+//   output (m_*): feature map, CG = ceil(COUT/64) words per output pixel,
+//     pixels in raster order: channel c in bit c%64 of word c/64 of the
+//     pixel, bits >= COUT are 0. m_last on the last word, which is held back
+//     until the whole image stream is taken: when the write DMA has the last
+//     word, the job is over (done_o in the cycle it is accepted).
 //
 // Structure:
-//   parameter loader -> weights and thresholds in registers
-//   image loader     -> ring buffer of 4 rows (one byte per cycle)
-//   fetch stage      -> 3x3 window of one output position (registered)
-//   compute stage    -> M lanes: 9-input sum, maximum over the pool window,
-//                       threshold, bit into the output word
-// Order of the work: for every output pixel (window): for every pass of M
-// channels: for every position of the window (4 with pooling, else 1).
-// The fetch stage waits until the rows of the current band (output row) are
-// loaded; the loader only overwrites a row the fetch stage no longer needs.
+//   parameter loader -> per lane: weight RAM (8 bits) and threshold RAM
+//   image loader     -> line buffer: ring of LB_BYTES bytes in 8 byte banks,
+//                       one image word per cycle
+//   issue (S0)       -> address of 8 consecutive bytes of one kernel row,
+//                       tap mask; reads line buffer, weights, threshold
+//   S1               -> M lanes: sum of the 8 taps (+-p)
+//   S2               -> M lanes: accumulate over the taps, maximum over the
+//                       pool window, threshold, bit into the output word
+// Order of the work: for every output pixel: for every pass of M channels:
+// for every position of the pool window: for every kernel row: for every
+// group of 8 taps of the row (one cycle each).
+// The issue stage waits until the rows of the current band (output row) are
+// loaded; the loader only overwrites bytes the band no longer needs.
 // ============================================================================
 
 module bnn_l1 #(
-   parameter int unsigned M      = 16,   // lanes: channels per pass
-   parameter int unsigned W_MAX  = 32    // maximum image width
+   parameter int unsigned M        = 16,     // lanes: channels per pass
+   parameter int unsigned LB_BYTES = 8192,   // line buffer (power of 2)
+   parameter int unsigned PB_BYTES = 4096    // weight RAM of all lanes (bytes)
 ) (
    input  logic        clk_i,
    input  logic        rst_ni,
 
    input  logic        start_i,         // one-cycle pulse: start a job
-   input  logic [5:0]  cfg_width_i,     // image width  (1 .. W_MAX)
-   input  logic [9:0]  cfg_height_i,    // image height (1 .. 1023)
-   input  logic [6:0]  cfg_chan_i,      // channels     (1 .. 64)
-   input  logic        cfg_pool_i,      // 1: 2x2 max-pool
+   input  logic [11:0] cfg_width_i,     // image width W
+   input  logic [11:0] cfg_height_i,    // image height H
+   input  logic [2:0]  cfg_cin_i,       // input channels (0 = 1)
+   input  logic        cfg_sgn_i,       // pixels signed
+   input  logic [2:0]  cfg_kh_i,        // kernel height (0 = 1)
+   input  logic [2:0]  cfg_kw_i,        // kernel width (0 = 1)
+   input  logic [2:0]  cfg_stride_i,    // stride S (0 = 1)
+   input  logic [2:0]  cfg_pad_t_i,     // zero padding at the top
+   input  logic [2:0]  cfg_pad_l_i,     // zero padding at the left
+   input  logic [2:0]  cfg_pool_i,      // max-pool window Z (0 = 1: none)
+   input  logic [11:0] cfg_wout_i,      // output width WO
+   input  logic [11:0] cfg_hout_i,      // output height HO
+   input  logic [8:0]  cfg_cout_i,      // output channels COUT
    input  logic [31:0] p_addr_i,        // parameters
    input  logic [31:0] x_addr_i,        // image
 
@@ -87,42 +113,84 @@ module bnn_l1 #(
    output logic        done_o           // one-cycle pulse: job finished
 );
 
-   localparam int unsigned CH_MAX = 64;
-   localparam int unsigned NP_MAX = (CH_MAX + M - 1) / M;   // passes
-   localparam int unsigned CPW    = (NP_MAX > 1) ? $clog2(NP_MAX) : 1;
-   localparam int unsigned XW     = $clog2(W_MAX);
+   localparam int unsigned CO_MAX = 256;
+   localparam int unsigned NP_MAX = (CO_MAX + M - 1) / M;     // passes
+   localparam int unsigned PW     = (NP_MAX > 1) ? $clog2(NP_MAX) : 1;
+   localparam int unsigned PD     = PB_BYTES / M;             // weight RAM depth per lane
+   localparam int unsigned PDW    = $clog2(PD);
+   localparam int unsigned LBL    = LB_BYTES / 8;             // lines of a bank
+   localparam int unsigned LBW    = $clog2(LB_BYTES);         // byte address in the ring
+   localparam int unsigned LLW    = LBW - 3;                  // line address
 
    initial begin
       if (!(M inside {1, 2, 4, 8, 16, 32, 64}))
         $error("bnn_l1: M = %0d, must be 1, 2, 4, 8, 16, 32 or 64", M);
-      if (W_MAX < 2 || W_MAX > 63 || (W_MAX & (W_MAX - 1)) != 0)
-        $error("bnn_l1: W_MAX = %0d, must be a power of 2 from 2 to 32", W_MAX);
+      if (LB_BYTES < 64 || (LB_BYTES & (LB_BYTES - 1)) != 0)
+        $error("bnn_l1: LB_BYTES = %0d, must be a power of 2 >= 64", LB_BYTES);
+      if (PB_BYTES < 64 * 28 / 8 || (PB_BYTES & (PB_BYTES - 1)) != 0 || PB_BYTES / M < 4)
+        $error("bnn_l1: PB_BYTES = %0d, must be a power of 2, >= 224 and >= 4*M", PB_BYTES);
    end
+
+   // tap t of a kernel row -> column kx (t / CIN)
+   function automatic logic [4:0] tap_kx(logic [4:0] t, logic [2:0] cin);
+      case (cin)
+        3'd2:    return t >> 1;
+        3'd3:    return 5'(t / 3);
+        3'd4:    return t >> 2;
+        default: return t;
+      endcase
+   endfunction
 
    // ------------------------------------------------------------------------
    // Job configuration (latched at the start)
    // ------------------------------------------------------------------------
    logic          run_q;
-   logic [5:0]    width_q;
-   logic [9:0]    height_q;
-   logic [6:0]    chan_q;
-   logic          pool_q;
-   logic [5:0]    wout_q;       // output pixels per row
-   logic [9:0]    hout_q;       // output rows (bands)
-   logic [CPW-1:0] np_last_q;   // passes - 1
-   logic [5:0]    p_words_q;    // parameter words - 1
-   logic [11:0]   x_words_q;    // image words
+   logic [11:0]   width_q, height_q, wout_q, hout_q;
+   logic [2:0]    cin_q, kh_q, kw_q, s_q, z_q;
+   logic [2:0]    pt_q, pl_q;
+   logic          sgn_q;
+   logic [8:0]    cout_q;
+   logic [4:0]    rowtaps_q;    // KW*CIN
+   logic [2:0]    gpr_q;        // groups of 8 taps per kernel row
+   logic [4:0]    tg_q;         // KH*GPR: tap groups (weight bytes) per channel
+   logic [PW-1:0] np_last_q;    // passes - 1
+   logic [13:0]   rb_q;         // bytes per image row
+   logic [4:0]    span_q;       // rows of a band: (Z-1)*S + KH
+   logic [4:0]    zs_q;         // Z*S
+   logic [23:0]   x_words_q;    // image words
+   logic [31:0]   x_base_q;
+   logic [7:0]    pt_words_q;   // threshold words
+   logic [13:0]   pw_words_q;   // weight words
 
-   logic [6:0]    chan_p1;
-   logic [14:0]   npix;
-   assign chan_p1 = cfg_chan_i + 7'd1;
-   assign npix    = 15'(cfg_width_i) * 15'(cfg_height_i);
+   function automatic logic [2:0] one_min(logic [2:0] v);
+      return (v == 3'd0) ? 3'd1 : v;
+   endfunction
 
-   logic          start;
+   logic [2:0]  c_cin, c_kh, c_kw, c_s, c_z;
+   logic [4:0]  c_rowtaps, c_tg;
+   logic [2:0]  c_gpr;
+   logic [8:0]  c_cout;
+   logic [8:0]  c_ptw;          // threshold words: ceil(COUT/2)
+   logic [13:0] c_pww;          // weight words: ceil(COUT*TG/8)
+   logic [35:0] c_bytes;
+   assign c_cin     = one_min(cfg_cin_i);
+   assign c_kh      = one_min(cfg_kh_i);
+   assign c_kw      = one_min(cfg_kw_i);
+   assign c_s       = one_min(cfg_stride_i);
+   assign c_z       = one_min(cfg_pool_i);
+   assign c_cout    = (cfg_cout_i == '0) ? 9'd1 : cfg_cout_i;
+   assign c_rowtaps = 5'(c_kw) * 5'(c_cin);
+   assign c_gpr     = 3'((6'(c_rowtaps) + 6'd7) >> 3);
+   assign c_tg      = 5'(c_kh) * 5'(c_gpr);
+   assign c_ptw     = (c_cout + 9'd1) >> 1;
+   assign c_pww     = 14'((18'(c_cout) * 18'(c_tg) + 18'd7) >> 3);
+   assign c_bytes   = 36'(cfg_width_i) * 36'(cfg_height_i) * 36'(c_cin);
+
+   logic start;
    assign start = start_i && !run_q;
 
    // ------------------------------------------------------------------------
-   // Descriptors: one for the parameters, one for the image
+   // Descriptors: one for the parameters, the image in pieces
    // ------------------------------------------------------------------------
    logic        dp_valid_q, dx_valid_q;
    logic [31:0] dp_addr_q, dx_addr_q;
@@ -136,134 +204,209 @@ module bnn_l1 #(
    assign desc_x_valid_o = dx_valid_q;
 
    // ------------------------------------------------------------------------
-   // Parameter loader
+   // Parameter loader: thresholds (one channel per cycle), then weights (one
+   // byte per cycle), into the RAMs of the lanes (channel c: lane c % M,
+   // pass c / M)
    // ------------------------------------------------------------------------
-   logic [8:0]        wgt_q [CH_MAX];
-   logic signed [15:0] thr_q [CH_MAX];
-   logic [5:0]        pw_q;        // next parameter word
-   logic              p_done_q;    // all parameters loaded
+   logic [63:0] pword_q;        // current parameter word
+   logic [3:0]  pleft_q;        // items left in pword_q (thresholds 2, weights 8)
+   logic        pthr_q;         // loading thresholds (else weights)
+   logic [8:0]  pc_q;           // channel being loaded
+   logic [4:0]  ptg_q;          // weight byte of the channel
+   logic [13:0] pn_q;           // parameter words taken
+   logic        p_done_q;       // all parameters loaded
+   logic [13:0] p_total_q;      // parameter words
 
-   assign s_ready_o = run_q && !p_done_q;
+   assign s_ready_o = run_q && (pleft_q == 0) && (pn_q != p_total_q);
 
-   // ------------------------------------------------------------------------
-   // Image loader: ring buffer of 4 rows, row y in slot y mod 4
-   // ------------------------------------------------------------------------
-   logic [7:0]  ring_q [4][W_MAX];
-   logic [63:0] xw_q;          // current image word (next byte in bits 7:0)
-   logic [3:0]  xb_q;          // bytes left in xw_q
-   logic [11:0] xn_q;          // image words taken
-   logic [9:0]  ly_q;          // row being loaded (= rows complete)
-   logic [5:0]  lx_q;          // column being loaded
-   logic        x_all;         // all image words taken
-   logic [11:0] xr_q;          // image words requested (descriptors issued)
-   logic [31:0] x_base_q;      // image address
+   // write ports of the lane RAMs
+   logic             pwe_w, pwe_t;
+   logic [PDW-1:0]   pw_addr;
+   logic [PW-1:0]    pt_addr;
+   logic [$clog2(M > 1 ? M : 2)-1:0] p_lane;
+   logic [7:0]       pw_data;
+   logic [24:0]      pt_data;   // {inv, T[23:0]}
 
-   // fetch position (also limits the loader)
-   logic [9:0]  band_q;        // output row
-   logic [5:0]  wx_q;          // output column
-   logic [CPW-1:0] cp_q;       // pass
-   logic [1:0]  q_q;           // position in the pool window
-   logic        f_done_q;      // all positions fetched
-   logic [10:0] y0;            // first image row of the band
-   logic [10:0] need;          // last image row the band reads
-
-   assign y0    = pool_q ? {band_q, 1'b0} : {1'b0, band_q};
-   assign need  = y0 + (pool_q ? 11'd2 : 11'd1);
-   assign x_all = (xn_q == x_words_q);
-
-   // image words that may be requested: word j is taken from the stream once
-   // word j-1 is used up, i.e. when pixel 8j may be written. Pixels up to
-   // row y0+2 may be written (all after the last fetch)
-   logic [16:0] x_end;         // pixels that may be written
-   logic [11:0] x_allow;       // image words that may be requested
-   logic [11:0] x_req;         // words of the next descriptor
-   assign x_end   = 17'(y0 + 11'd3) * 17'(width_q);
-   assign x_allow = (f_done_q || (y0 + 11'd3 >= 11'(height_q)) || ((x_end >> 3) + 17'd1 >= 17'(x_words_q)))
-                    ? x_words_q : 12'((x_end >> 3) + 17'd1);
-   assign x_req   = (x_allow - xr_q > 12'd32) ? 12'd32 : (x_allow - xr_q);
-
-   // a byte is taken if its row may be written: the ring holds rows y0-1 ..
-   // y0+2; after the last fetch (or past the image) the rest is drained
-   logic take_byte;
-   assign take_byte  = run_q && (xb_q != 0) &&
-                       (f_done_q || (ly_q >= height_q) || (11'(ly_q) <= y0 + 11'd2));
-   assign sx_ready_o = run_q && (xb_q == 0) && !x_all;
+   assign p_lane  = (M > 1) ? pc_q[$clog2(M > 1 ? M : 2)-1:0] : '0;
+   assign pt_addr = PW'(pc_q / M);
+   assign pw_addr = PDW'(32'(pc_q / M) * tg_q + ptg_q);
+   assign pw_data = pword_q[7:0];
+   assign pt_data = {pword_q[31], pword_q[23:0]};
+   assign pwe_t   = run_q && (pleft_q != 0) && pthr_q && (pc_q < cout_q);
+   assign pwe_w   = run_q && (pleft_q != 0) && !pthr_q && (pc_q < cout_q);
 
    // ------------------------------------------------------------------------
-   // Fetch stage: 3x3 window of position (yy, xx), pixels outside = 0
+   // Image loader and line buffer: image byte b in byte b % LB_BYTES of the
+   // ring, bank b % 8, line (b / 8) % LBL; one word per cycle (all 8 banks)
    // ------------------------------------------------------------------------
-   logic        en;            // pipeline advances (output not blocked)
-   logic        rows_ok;       // rows of the band loaded
-   logic        f_go;          // fetch this cycle
-   logic [10:0] yy;
-   logic [6:0]  xx;
-   logic        q_last, cp_last, wx_last, band_last;
+   logic [23:0] xn_q;           // image words taken
+   logic [23:0] xr_q;           // image words requested
+   logic        x_all;
+   assign x_all      = (xn_q == x_words_q);
+   assign sx_ready_o = run_q && (xn_q != xr_q);     // a requested word always fits
 
-   assign rows_ok   = (11'(ly_q) > need) || (ly_q >= height_q);
-   assign f_go      = run_q && en && p_done_q && !f_done_q && rows_ok;
-   assign yy        = y0 + ((pool_q && q_q[1]) ? 11'd1 : 11'd0);
-   assign xx        = pool_q ? {wx_q, q_q[0]} : {1'b0, wx_q};
-   assign q_last    = pool_q ? (q_q == 2'd3) : 1'b1;
-   assign cp_last   = (cp_q == np_last_q);
-   assign wx_last   = (wx_q == wout_q - 6'd1);
-   assign band_last = (band_q == hout_q - 10'd1);
+   // ------------------------------------------------------------------------
+   // Issue position
+   // ------------------------------------------------------------------------
+   logic [11:0]        oy_q, ox_q;     // output pixel
+   logic [PW-1:0]      p_q;            // pass
+   logic [2:0]         qy_q, qx_q;     // position in the pool window
+   logic [2:0]         ky_q;           // kernel row
+   logic [2:0]         g_q;            // tap group of the row
+   logic signed [17:0] r0_q;           // first image row of the band: oy*Z*S - PT
+   logic signed [17:0] c0_q;           // first image column of the window: ox*Z*S - PL
+   logic               f_done_q;       // all positions issued
 
-   logic [7:0] win [9];
+   // rows of the band: r0 .. r0+span-1 (clipped to the image)
+   logic signed [18:0] r_end;          // r0 + span
+   logic [11:0]        need_rows, keep_row;
+   logic [25:0]        need_bytes, keep_bytes;
+   logic [23:0]        need_words, x_allow;
+   logic [23:0]        x_req;
+   assign r_end      = 19'(r0_q) + 19'(span_q);
+   assign need_rows  = (r_end <= 19'sd0) ? 12'd0 : (r_end >= $signed({7'b0, height_q})) ? height_q : 12'(r_end);
+   assign keep_row   = (r0_q <= 18'sd0) ? 12'd0 : (r0_q >= $signed({6'b0, height_q})) ? height_q : 12'(r0_q);
+   assign need_bytes = 26'(need_rows) * 26'(rb_q);
+   assign keep_bytes = 26'(keep_row) * 26'(rb_q);
+   assign need_words = 24'((need_bytes + 26'd7) >> 3);
+   // word j may be written once byte 8j+7 - LB_BYTES is no longer needed
+   assign x_allow    = (f_done_q || ((keep_bytes + 26'(LB_BYTES)) >> 3) >= 26'(x_words_q))
+                       ? x_words_q : 24'((keep_bytes + 26'(LB_BYTES)) >> 3);
+   assign x_req      = (x_allow - xr_q > 24'd32) ? 24'd32 : (x_allow - xr_q);
+
+   // ------------------------------------------------------------------------
+   // S0: issue one group of 8 taps
+   // ------------------------------------------------------------------------
+   logic        en;             // pipeline advances (output not blocked)
+   logic        rows_ok, go;
+   logic        g_last, ky_last, qx_last, qy_last, p_last, ox_last, oy_last;
+   logic signed [17:0] iy, ix0;
+   logic [LBW-1:0]     a;       // byte address in the ring (mod LB_BYTES)
+   logic [7:0]         tmask;   // taps inside the row and the image
+
+   assign rows_ok = x_all || (xn_q >= need_words);
+   assign go      = run_q && en && p_done_q && !f_done_q && rows_ok;
+   assign g_last  = (g_q  == gpr_q - 3'd1);
+   assign ky_last = (ky_q == kh_q - 3'd1);
+   assign qx_last = (qx_q == z_q - 3'd1);
+   assign qy_last = (qy_q == z_q - 3'd1);
+   assign p_last  = (p_q  == np_last_q);
+   assign ox_last = (ox_q == wout_q - 12'd1);
+   assign oy_last = (oy_q == hout_q - 12'd1);
+
+   assign iy  = r0_q + 18'(qy_q) * 18'(s_q) + 18'(ky_q);
+   assign ix0 = c0_q + 18'(qx_q) * 18'(s_q);
+   // (iy*W + ix0)*CIN + 8g, modulo the ring
+   assign a   = LBW'(32'(iy) * 32'(rb_q) + 32'(ix0) * 32'(cin_q) + 32'({g_q, 3'b000}));
+
    always_comb begin
-      for (int k = 0; k < 9; k++) begin
-         logic signed [11:0] ry, rx;
-         ry = $signed({1'b0, yy}) + 12'(k / 3) - 12'sd1;
-         rx = $signed({5'b0, xx}) + 12'(k % 3) - 12'sd1;
-         if (ry < 0 || ry >= $signed({2'b0, height_q}) || rx < 0 || rx >= $signed({6'b0, width_q}))
-           win[k] = 8'd0;
-         else
-           win[k] = ring_q[ry[1:0]][rx[XW-1:0]];
+      for (int j = 0; j < 8; j++) begin
+         logic [4:0]         t;
+         logic signed [17:0] ix;
+         t  = 5'({g_q, 3'b000}) + 5'(j);
+         ix = ix0 + 18'(tap_kx(t, cin_q));
+         tmask[j] = (t < rowtaps_q) && (iy >= 18'sd0) && (iy < $signed({6'b0, height_q})) &&
+                    (ix >= 18'sd0) && (ix < $signed({6'b0, width_q}));
       end
    end
 
-   // fetch -> compute registers
-   logic [7:0]     b_win_q [9];
-   logic           b_valid_q, b_first_q, b_lastq_q, b_lastcp_q, b_lastout_q;
-   logic [CPW-1:0] b_cp_q;
+   // line-buffer banks: bank b holds the byte of the window that is at
+   // ring address a + ((b - a) % 8)
+   logic [LLW-1:0] lb_raddr [8];
+   logic [7:0]     lb_rdata [8];
+   always_comb
+     for (int b = 0; b < 8; b++)
+       lb_raddr[b] = LLW'((32'(a) + ((32'(b) - 32'(a[2:0])) & 32'd7)) >> 3);
+
+   for (genvar b = 0; b < 8; b++) begin : g_bank
+      logic [7:0] mem [LBL];
+      always_ff @(posedge clk_i) begin
+         if (sx_valid_i && sx_ready_o) mem[xn_q[LLW-1:0]] <= sx_data_i[8*b +: 8];
+         if (en) lb_rdata[b] <= mem[lb_raddr[b]];
+      end
+   end
+
+   // lane RAMs: weights (8 taps per entry) and thresholds
+   logic [PDW-1:0] w_raddr;
+   assign w_raddr = PDW'(32'(p_q) * tg_q + 32'(ky_q) * gpr_q + g_q);
+
+   logic [7:0]  wl_rdata [M];
+   logic [24:0] tl_rdata [M];
+   for (genvar i = 0; i < M; i++) begin : g_lane_mem
+      logic [7:0]  wmem [PD];
+      logic [24:0] tmem [NP_MAX];
+      always_ff @(posedge clk_i) begin
+         if (pwe_w && p_lane == i) wmem[pw_addr] <= pw_data;
+         if (pwe_t && p_lane == i) tmem[pt_addr] <= pt_data;
+         if (en) begin
+            wl_rdata[i] <= wmem[w_raddr];
+            tl_rdata[i] <= tmem[p_q];
+         end
+      end
+   end
+
+   // S0 -> S1 control
+   logic          s1_valid_q, s1_first_tg_q, s1_last_tg_q, s1_first_q_q, s1_last_q_q;
+   logic          s1_wend_q, s1_last_q;
+   logic [PW-1:0] s1_p_q;
+   logic [2:0]    s1_a0_q;
+   logic [7:0]    s1_mask_q;
 
    // ------------------------------------------------------------------------
-   // Compute stage: M lanes
+   // S1: sum of the 8 taps per lane
    // ------------------------------------------------------------------------
-   logic signed [12:0] mx_q [M];                 // maximum over the window
-   logic [CH_MAX-1:0]  acc_q;                    // bits of the output word
-   logic [CH_MAX-1:0]  word_bits;
-   logic signed [12:0] s_lane [M], mx_lane [M];
-   logic [M-1:0]       bit_lane;
+   logic [7:0] tap [8];
+   always_comb
+     for (int j = 0; j < 8; j++) tap[j] = lb_rdata[(32'(s1_a0_q) + j) & 7];
 
+   logic signed [11:0] sum8 [M];
+   always_comb
+     for (int i = 0; i < M; i++) begin
+        sum8[i] = '0;
+        for (int j = 0; j < 8; j++) begin
+           logic signed [11:0] pv;
+           pv = sgn_q ? 12'($signed(tap[j])) : 12'({1'b0, tap[j]});
+           if (s1_mask_q[j]) sum8[i] = wl_rdata[i][j] ? sum8[i] + pv : sum8[i] - pv;
+        end
+     end
+
+   // S1 -> S2
+   logic signed [11:0] s2_sum_q [M];
+   logic [24:0]        s2_thr_q [M];
+   logic               s2_valid_q, s2_first_tg_q, s2_last_tg_q, s2_first_q_q, s2_last_q_q;
+   logic               s2_wend_q, s2_last_q;
+   logic [PW-1:0]      s2_p_q;
+
+   // ------------------------------------------------------------------------
+   // S2: accumulate, maximum over the pool window, threshold
+   // ------------------------------------------------------------------------
+   logic signed [18:0] acc_q [M], mx_q [M];
+   logic signed [18:0] acc_n [M], mx_n [M];
+   logic [63:0]        wbits_q, wbits_n;
    always_comb begin
-      word_bits = acc_q;
+      wbits_n = wbits_q;
       for (int i = 0; i < M; i++) begin
-         int unsigned c;
-         logic [8:0] w;
-         c = 32'(b_cp_q) * M + i;
-         w = (c < CH_MAX) ? wgt_q[c[5:0]] : 9'd0;
-         s_lane[i] = '0;
-         for (int k = 0; k < 9; k++)
-           s_lane[i] = w[k] ? s_lane[i] + $signed({5'b0, b_win_q[k]})
-                            : s_lane[i] - $signed({5'b0, b_win_q[k]});
-         mx_lane[i]  = (b_first_q || s_lane[i] > mx_q[i]) ? s_lane[i] : mx_q[i];
-         bit_lane[i] = (c < 32'(chan_q)) && ($signed({{3{mx_lane[i][12]}}, mx_lane[i]}) > thr_q[c[5:0]]);
-         if (c < CH_MAX) word_bits[c] = bit_lane[i];
+         int unsigned c, bp;
+         logic        bitv;
+         c        = 32'(s2_p_q) * M + i;
+         bp       = c % 64;
+         acc_n[i] = (s2_first_tg_q ? 19'sd0 : acc_q[i]) + 19'(s2_sum_q[i]);
+         mx_n[i]  = (s2_first_q_q || acc_n[i] > mx_q[i]) ? acc_n[i] : mx_q[i];
+         bitv     = s2_thr_q[i][24] ^ ($signed({{6{mx_n[i][18]}}, mx_n[i]}) > $signed({s2_thr_q[i][23], s2_thr_q[i][23:0]}));
+         if (s2_last_q_q) wbits_n[bp] = (c < 32'(cout_q)) && bitv;
       end
    end
 
    // output register
    logic [63:0] m_data_q;
    logic        m_valid_q, m_last_q;
-   logic        drained;       // whole image stream taken
-   logic        m_take;        // output word accepted
+   logic        m_take;
 
-   assign drained   = x_all && (xb_q == 0);
-   assign m_valid_o = m_valid_q && (!m_last_q || drained);
-   assign m_take    = m_valid_o && m_ready_i;
-   assign en        = !m_valid_q || m_take;
-   assign m_data_o  = m_data_q;
-   assign m_last_o  = m_last_q;
+   assign m_valid_o   = m_valid_q && (!m_last_q || x_all);
+   assign m_take      = m_valid_o && m_ready_i;
+   assign en          = !m_valid_q || m_take;
+   assign m_data_o    = m_data_q;
+   assign m_last_o    = m_last_q;
    assign busy_o      = run_q;
    assign desc_busy_o = run_q && (dp_valid_q || dx_valid_q || (xr_q != x_words_q));
 
@@ -272,45 +415,74 @@ module bnn_l1 #(
    // ------------------------------------------------------------------------
    always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-         run_q <= 1'b0;  width_q <= '0;  height_q <= '0;  chan_q <= '0;  pool_q <= 1'b0;
-         wout_q <= '0;  hout_q <= '0;  np_last_q <= '0;  p_words_q <= '0;  x_words_q <= '0;
-         xr_q <= '0;  x_base_q <= '0;
+         run_q <= 1'b0;
+         width_q <= '0;  height_q <= '0;  wout_q <= '0;  hout_q <= '0;
+         cin_q <= 3'd1;  kh_q <= 3'd1;  kw_q <= 3'd1;  s_q <= 3'd1;  z_q <= 3'd1;
+         pt_q <= '0;  pl_q <= '0;  sgn_q <= 1'b0;  cout_q <= 9'd1;
+         rowtaps_q <= 5'd1;  gpr_q <= 3'd1;  tg_q <= 5'd1;  np_last_q <= '0;
+         rb_q <= '0;  span_q <= '0;  zs_q <= '0;  x_words_q <= '0;  x_base_q <= '0;
+         pt_words_q <= '0;  pw_words_q <= '0;  p_total_q <= '0;
          dp_valid_q <= 1'b0;  dx_valid_q <= 1'b0;
          dp_addr_q <= '0;  dx_addr_q <= '0;  dp_len_q <= '0;  dx_len_q <= '0;
-         pw_q <= '0;  p_done_q <= 1'b0;
-         xw_q <= '0;  xb_q <= '0;  xn_q <= '0;  ly_q <= '0;  lx_q <= '0;
-         band_q <= '0;  wx_q <= '0;  cp_q <= '0;  q_q <= '0;  f_done_q <= 1'b0;
-         b_valid_q <= 1'b0;  b_first_q <= 1'b0;  b_lastq_q <= 1'b0;  b_lastcp_q <= 1'b0;
-         b_lastout_q <= 1'b0;  b_cp_q <= '0;
-         acc_q <= '0;
+         pword_q <= '0;  pleft_q <= '0;  pthr_q <= 1'b1;  pc_q <= '0;  ptg_q <= '0;
+         pn_q <= '0;  p_done_q <= 1'b0;
+         xn_q <= '0;  xr_q <= '0;
+         oy_q <= '0;  ox_q <= '0;  p_q <= '0;  qy_q <= '0;  qx_q <= '0;  ky_q <= '0;  g_q <= '0;
+         r0_q <= '0;  c0_q <= '0;  f_done_q <= 1'b0;
+         s1_valid_q <= 1'b0;  s1_first_tg_q <= 1'b0;  s1_last_tg_q <= 1'b0;
+         s1_first_q_q <= 1'b0;  s1_last_q_q <= 1'b0;  s1_wend_q <= 1'b0;  s1_last_q <= 1'b0;
+         s1_p_q <= '0;  s1_a0_q <= '0;  s1_mask_q <= '0;
+         s2_valid_q <= 1'b0;  s2_first_tg_q <= 1'b0;  s2_last_tg_q <= 1'b0;
+         s2_first_q_q <= 1'b0;  s2_last_q_q <= 1'b0;  s2_wend_q <= 1'b0;  s2_last_q <= 1'b0;
+         s2_p_q <= '0;
+         for (int i = 0; i < M; i++) begin
+            s2_sum_q[i] <= '0;  s2_thr_q[i] <= '0;  acc_q[i] <= '0;  mx_q[i] <= '0;
+         end
+         wbits_q <= '0;
          m_data_q <= '0;  m_valid_q <= 1'b0;  m_last_q <= 1'b0;
          done_o <= 1'b0;
-         for (int k = 0; k < 9; k++) b_win_q[k] <= '0;
-         for (int i = 0; i < M; i++) mx_q[i] <= '0;
       end else begin
          done_o <= 1'b0;
 
-         // ---- start: latch the job, issue the descriptors ----
+         // ---- start: latch the job, issue the parameter descriptor ----
          if (start) begin
-            run_q     <= 1'b1;
-            width_q   <= cfg_width_i;
-            height_q  <= cfg_height_i;
-            chan_q    <= cfg_chan_i;
-            pool_q    <= cfg_pool_i;
-            wout_q    <= cfg_pool_i ? (cfg_width_i >> 1)  : cfg_width_i;
-            hout_q    <= cfg_pool_i ? (cfg_height_i >> 1) : cfg_height_i;
-            np_last_q <= CPW'((32'(cfg_chan_i) + M - 1) / M - 1);
-            p_words_q <= 6'(chan_p1[6:1] - 6'd1);
-            x_words_q <= 12'((npix + 15'd7) >> 3);
-            dp_addr_q <= p_addr_i;
-            dp_len_q  <= 20'(chan_p1[6:1]) << 3;
-            x_base_q  <= x_addr_i;
+            run_q      <= 1'b1;
+            width_q    <= cfg_width_i;
+            height_q   <= cfg_height_i;
+            wout_q     <= cfg_wout_i;
+            hout_q     <= cfg_hout_i;
+            cin_q      <= c_cin;
+            kh_q       <= c_kh;
+            kw_q       <= c_kw;
+            s_q        <= c_s;
+            z_q        <= c_z;
+            pt_q       <= cfg_pad_t_i;
+            pl_q       <= cfg_pad_l_i;
+            sgn_q      <= cfg_sgn_i;
+            cout_q     <= c_cout;
+            rowtaps_q  <= c_rowtaps;
+            gpr_q      <= c_gpr;
+            tg_q       <= c_tg;
+            np_last_q  <= PW'((32'(c_cout) + M - 1) / M - 1);
+            rb_q       <= 14'(cfg_width_i) * 14'(c_cin);
+            span_q     <= 5'(c_z - 3'd1) * 5'(c_s) + 5'(c_kh);
+            zs_q       <= 5'(c_z) * 5'(c_s);
+            x_words_q  <= 24'((c_bytes + 36'd7) >> 3);
+            x_base_q   <= x_addr_i;
+            pt_words_q <= 8'(c_ptw);
+            pw_words_q <= c_pww;
+            p_total_q  <= 14'(c_ptw) + c_pww;
+            dp_addr_q  <= p_addr_i;
+            dp_len_q   <= 20'((14'(c_ptw) + c_pww)) << 3;
             dp_valid_q <= 1'b1;
             xr_q       <= '0;
-            pw_q <= '0;  p_done_q <= 1'b0;
-            xb_q <= '0;  xn_q <= '0;  ly_q <= '0;  lx_q <= '0;
-            band_q <= '0;  wx_q <= '0;  cp_q <= '0;  q_q <= '0;  f_done_q <= 1'b0;
-            b_valid_q <= 1'b0;  acc_q <= '0;
+            pleft_q <= '0;  pthr_q <= 1'b1;  pc_q <= '0;  ptg_q <= '0;  pn_q <= '0;  p_done_q <= 1'b0;
+            xn_q <= '0;
+            oy_q <= '0;  ox_q <= '0;  p_q <= '0;  qy_q <= '0;  qx_q <= '0;  ky_q <= '0;  g_q <= '0;
+            r0_q <= -18'(cfg_pad_t_i);
+            c0_q <= -18'(cfg_pad_l_i);
+            f_done_q <= 1'b0;
+            s1_valid_q <= 1'b0;  s2_valid_q <= 1'b0;  wbits_q <= '0;
          end
          if (dp_valid_q && desc_p_ready_i) dp_valid_q <= 1'b0;
          if (dx_valid_q && desc_x_ready_i) dx_valid_q <= 1'b0;
@@ -324,80 +496,126 @@ module bnn_l1 #(
 
          // ---- parameter loader ----
          if (s_valid_i && s_ready_o) begin
-            wgt_q[{pw_q, 1'b0}] <= s_data_i[8:0];
-            thr_q[{pw_q, 1'b0}] <= s_data_i[31:16];
-            wgt_q[{pw_q, 1'b1}] <= s_data_i[40:32];
-            thr_q[{pw_q, 1'b1}] <= s_data_i[63:48];
-            pw_q <= pw_q + 6'd1;
-            if (pw_q == p_words_q) p_done_q <= 1'b1;
-         end
-
-         // ---- image loader ----
-         if (sx_valid_i && sx_ready_o) begin
-            xw_q <= sx_data_i;
-            xb_q <= f_done_q ? 4'd0 : 4'd8;      // after the last fetch: not needed
-            xn_q <= xn_q + 12'd1;
-         end else if (f_done_q && xb_q != 0) begin
-            xb_q <= '0;                           // rest of the word: not needed
-         end else if (take_byte) begin
-            xw_q <= xw_q >> 8;
-            xb_q <= xb_q - 4'd1;
-            if (ly_q < height_q) begin
-               ring_q[ly_q[1:0]][lx_q[XW-1:0]] <= xw_q[7:0];
-               if (lx_q == width_q - 6'd1) begin
-                  lx_q <= '0;
-                  ly_q <= ly_q + 10'd1;
+            pword_q <= s_data_i;
+            pleft_q <= pthr_q ? 4'd2 : 4'd8;
+            pn_q    <= pn_q + 14'd1;
+         end else if (pleft_q != 0) begin
+            pleft_q <= pleft_q - 4'd1;
+            if (pthr_q) begin
+               pword_q <= pword_q >> 32;
+               if (pc_q == 9'(2 * pt_words_q) - 9'd1) begin
+                  pthr_q  <= 1'b0;             // rest of the word: padding
+                  pleft_q <= '0;
+                  pc_q    <= '0;
+                  ptg_q   <= '0;
                end else begin
-                  lx_q <= lx_q + 6'd1;
+                  pc_q <= pc_q + 9'd1;
+               end
+            end else begin
+               pword_q <= pword_q >> 8;
+               if (ptg_q == tg_q - 5'd1) begin
+                  ptg_q <= '0;
+                  pc_q  <= pc_q + 9'd1;
+               end else begin
+                  ptg_q <= ptg_q + 5'd1;
                end
             end
          end
+         if (run_q && !p_done_q && pn_q == p_total_q && pleft_q == 0 && !(s_valid_i && s_ready_o))
+           p_done_q <= 1'b1;
 
-         // ---- fetch stage ----
+         // ---- image loader ----
+         if (sx_valid_i && sx_ready_o) xn_q <= xn_q + 24'd1;
+
+         // ---- S0: issue ----
          if (en) begin
-            b_valid_q <= f_go;
-            if (f_go) begin
-               for (int k = 0; k < 9; k++) b_win_q[k] <= win[k];
-               b_cp_q      <= cp_q;
-               b_first_q   <= (q_q == 2'd0);
-               b_lastq_q   <= q_last;
-               b_lastcp_q  <= cp_last;
-               b_lastout_q <= q_last && cp_last && wx_last && band_last;
-               if (!q_last) q_q <= q_q + 2'd1;
+            s1_valid_q <= go;
+            if (go) begin
+               s1_first_tg_q <= (ky_q == 0) && (g_q == 0);
+               s1_last_tg_q  <= ky_last && g_last;
+               s1_first_q_q  <= (qy_q == 0) && (qx_q == 0);
+               s1_last_q_q   <= qy_last && qx_last;
+               // output word complete after this pass
+               s1_wend_q     <= p_last || ((32'(p_q) * M + M) % 64 == 0);
+               s1_last_q     <= p_last && ox_last && oy_last;
+               s1_p_q        <= p_q;
+               s1_a0_q       <= a[2:0];
+               s1_mask_q     <= tmask;
+               // next position
+               if (!g_last) g_q <= g_q + 3'd1;
                else begin
-                  q_q <= '0;
-                  if (!cp_last) cp_q <= cp_q + 1'b1;
+                  g_q <= '0;
+                  if (!ky_last) ky_q <= ky_q + 3'd1;
                   else begin
-                     cp_q <= '0;
-                     if (!wx_last) wx_q <= wx_q + 6'd1;
+                     ky_q <= '0;
+                     if (!qx_last) qx_q <= qx_q + 3'd1;
                      else begin
-                        wx_q <= '0;
-                        if (!band_last) band_q <= band_q + 10'd1;
-                        else            f_done_q <= 1'b1;
+                        qx_q <= '0;
+                        if (!qy_last) qy_q <= qy_q + 3'd1;
+                        else begin
+                           qy_q <= '0;
+                           if (!p_last) p_q <= p_q + 1'b1;
+                           else begin
+                              p_q <= '0;
+                              if (!ox_last) begin
+                                 ox_q <= ox_q + 12'd1;
+                                 c0_q <= c0_q + 18'(zs_q);
+                              end else begin
+                                 ox_q <= '0;
+                                 c0_q <= -18'(pl_q);
+                                 if (!oy_last) begin
+                                    oy_q <= oy_q + 12'd1;
+                                    r0_q <= r0_q + 18'(zs_q);
+                                 end else begin
+                                    f_done_q <= 1'b1;
+                                 end
+                              end
+                           end
+                        end
                      end
                   end
                end
             end
          end
 
-         // ---- compute stage and output word ----
-         if (m_take) m_valid_q <= 1'b0;
-         if (en && b_valid_q) begin
-            for (int i = 0; i < M; i++) mx_q[i] <= mx_lane[i];
-            if (b_lastq_q) begin
-               if (b_lastcp_q) begin
-                  m_data_q  <= word_bits;
-                  m_valid_q <= 1'b1;
-                  m_last_q  <= b_lastout_q;
-                  acc_q     <= '0;
-               end else begin
-                  acc_q <= word_bits;
+         // ---- S1 ----
+         if (en) begin
+            s2_valid_q <= s1_valid_q;
+            if (s1_valid_q) begin
+               s2_first_tg_q <= s1_first_tg_q;
+               s2_last_tg_q  <= s1_last_tg_q;
+               s2_first_q_q  <= s1_first_q_q;
+               s2_last_q_q   <= s1_last_q_q;
+               s2_wend_q     <= s1_wend_q;
+               s2_last_q     <= s1_last_q;
+               s2_p_q        <= s1_p_q;
+               for (int i = 0; i < M; i++) begin
+                  s2_sum_q[i] <= sum8[i];
+                  s2_thr_q[i] <= tl_rdata[i];
                end
             end
          end
 
-         // ---- end of the job: the last word accepted (the image stream is
-         //      drained by then, so all descriptors were taken) ----
+         // ---- S2 and output word ----
+         if (m_take) m_valid_q <= 1'b0;
+         if (en && s2_valid_q) begin
+            for (int i = 0; i < M; i++) begin
+               acc_q[i] <= acc_n[i];
+               if (s2_last_tg_q) mx_q[i] <= mx_n[i];
+            end
+            if (s2_last_tg_q && s2_last_q_q) begin
+               if (s2_wend_q) begin
+                  m_data_q  <= wbits_n;
+                  m_valid_q <= 1'b1;
+                  m_last_q  <= s2_last_q;
+                  wbits_q   <= '0;
+               end else begin
+                  wbits_q <= wbits_n;
+               end
+            end
+         end
+
+         // ---- end of the job: the last word accepted ----
          if (run_q && m_take && m_last_q) begin
             run_q  <= 1'b0;
             done_o <= 1'b1;
@@ -408,12 +626,14 @@ module bnn_l1 #(
 `ifndef SYNTHESIS
    // the configuration of a started job must be within the limits
    always @(posedge clk_i)
-     if (rst_ni && start)
-       assert (cfg_width_i >= 1 && cfg_width_i <= W_MAX && cfg_height_i >= 1 &&
-               cfg_chan_i >= 1 && cfg_chan_i <= 64 &&
-               (!cfg_pool_i || (cfg_width_i >= 2 && cfg_height_i >= 2)))
-       else $error("bnn_l1: job outside the limits: width %0d, height %0d, channels %0d, pool %0d",
-                   cfg_width_i, cfg_height_i, cfg_chan_i, cfg_pool_i);
+     if (rst_ni && start) begin
+        assert (cfg_width_i >= 1 && cfg_height_i >= 1 && cfg_wout_i >= 1 && cfg_hout_i >= 1 &&
+                c_cin <= 4 && c_s <= 4 && c_z <= 4 && c_cout <= CO_MAX &&
+                (32'(c_z - 1) * 32'(c_s) + 32'(c_kh)) * 32'(cfg_width_i) * 32'(c_cin) <= LB_BYTES - 8 &&
+                ((32'(c_cout) + M - 1) / M) * c_tg <= PD)
+        else $error("bnn_l1: job outside the limits: W %0d H %0d CIN %0d K %0dx%0d S %0d Z %0d out %0dx%0d COUT %0d",
+                    cfg_width_i, cfg_height_i, c_cin, c_kh, c_kw, c_s, c_z, cfg_wout_i, cfg_hout_i, c_cout);
+     end
 `endif
 
 endmodule

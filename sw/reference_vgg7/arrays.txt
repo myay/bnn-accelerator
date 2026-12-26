@@ -1,0 +1,18 @@
+static float layer_1_output[32][32][128];
+static unsigned long long layer_2_output[32][32][2];
+static float layer_3_output[32][32][128];
+static float layer_4_output[16][16][128];
+static unsigned long long layer_5_output[16][16][2];
+static float layer_6_output[16][16][256];
+static unsigned long long layer_7_output[16][16][4];
+static float layer_8_output[16][16][256];
+static float layer_9_output[8][8][256];
+static unsigned long long layer_10_output[8][8][4];
+static float layer_11_output[8][8][512];
+static unsigned long long layer_12_output[8][8][8];
+static float layer_13_output[8][8][512];
+static float layer_14_output[4][4][512];
+static unsigned long long layer_15_output[4][4][8];
+static float layer_17_output[1024];
+static unsigned long long layer_18_output[16];
+static float layer_19_output[10];

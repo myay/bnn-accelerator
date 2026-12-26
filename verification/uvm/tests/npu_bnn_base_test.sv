@@ -76,16 +76,25 @@ class npu_bnn_base_test extends npu_base_test;
    endfunction
 
    // a directed first-layer job: parameters at the start of the data SRAM,
-   // image in the input SRAM (or after the parameters), result at +64 KiB
-   function bnn_workload make_l1_job(int unsigned W, int unsigned H, int unsigned CH, bit pool,
+   // image in the input SRAM (or after the parameters), result at +64 KiB.
+   // WO/HO = 0: output size of the convolution ("same" padding with PT/PL)
+   function bnn_workload make_l1_job(int unsigned W, int unsigned H, int unsigned CIN,
+                                     int unsigned K, int unsigned S, int unsigned P,
+                                     int unsigned Z, int unsigned COUT, bit SGN = 0,
                                      bnn_pattern_e wpat = BPAT_RANDOM, bnn_pattern_e xpat = BPAT_RANDOM,
-                                     bnn_thr_e thr = THR_MEAN);
+                                     bnn_thr_e thr = THR_MEAN, int unsigned KW = 0,
+                                     int unsigned WO = 0, int unsigned HO = 0);
       bnn_workload wl = bnn_workload::type_id::create("wl");
       wl.set_cfg(cfg);
-      wl.l1 = 1;  wl.LW = W;  wl.LH = H;  wl.LCH = CH;  wl.lpool = pool;
+      wl.l1 = 1;
+      wl.L = '{W: W, H: H, CIN: CIN, KH: K, KW: (KW != 0) ? KW : K, S: S, PT: P, PL: P, Z: Z,
+               WO: WO, HO: HO, COUT: COUT, SGN: SGN};
+      if (WO == 0) wl.L.WO = bnn_cfg::l1_osize(W, wl.L.KW, S, P, Z);
+      if (HO == 0) wl.L.HO = bnn_cfg::l1_osize(H, K, S, P, Z);
+      if (!cfg.l1_ok(wl.L)) `uvm_fatal(get_type_name(), "directed first-layer job outside the limits of the unit")
       wl.C = 1;  wl.G = 1;  wl.D = 1;
       wl.waddr = cfg.DATA_SRAM;
-      wl.xaddr = cfg.SPLIT ? cfg.INPUT_SRAM : cfg.DATA_SRAM + 'h1000;
+      wl.xaddr = cfg.SPLIT ? cfg.INPUT_SRAM : cfg.DATA_SRAM + 'h4000;
       wl.dst   = cfg.DATA_SRAM + 'h1_0000;
       wl.wpat = wpat;  wl.xpat = xpat;  wl.thr_mode = thr;
       wl.post_randomize();

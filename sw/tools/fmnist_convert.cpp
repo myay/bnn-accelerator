@@ -142,19 +142,30 @@ int main(int argc, char **argv)
                              return floordiv((long)layer_9_threshold[n8(k)] - b + 64L * 49, 2) + pad8;
                           });
 
-   // ---- layer 1 + 3: parameter block of the first-layer unit, 32 words;
-   //      slot s = channel 63 - s: {T[15:0], 7'b0, w[8:0]} ----
+   // ---- layer 1 + 3: parameter block of the first-layer unit: channel s
+   //      = original channel 63 - s; 32 threshold words {0, T[23:0]}, then 3
+   //      weight bytes per channel (kernel row ky: bit kx), 24 words ----
    uint32_t woff1 = img.size();
    for (unsigned j = 0; j < 32; j++) {
       uint64_t v = 0;
-      for (unsigned h = 0; h < 2; h++) {
-         unsigned ch = 63 - (2 * j + h);
-         uint32_t par = (uint32_t)(uint16_t)t1[ch] << 16;
-         for (int k = 0; k < 9; k++)
-            if (layer_1_weight[k / 3][k % 3][0][ch] > 0) par |= 1u << k;
-         v |= (uint64_t)par << (32 * h);
-      }
+      for (unsigned h = 0; h < 2; h++)
+         v |= (uint64_t)((uint32_t)t1[63 - (2 * j + h)] & 0xFFFFFFu) << (32 * h);
       img.push_back(v);
+   }
+   {
+      std::vector<uint8_t> wb;
+      for (unsigned s = 0; s < 64; s++)
+         for (int ky = 0; ky < 3; ky++) {
+            uint8_t b = 0;
+            for (int kx = 0; kx < 3; kx++)
+               if (layer_1_weight[ky][kx][0][63 - s] > 0) b |= 1u << kx;
+            wb.push_back(b);
+         }
+      for (size_t j = 0; j < wb.size(); j += 8) {
+         uint64_t v = 0;
+         for (size_t b = 0; b < 8 && j + b < wb.size(); b++) v |= (uint64_t)wb[j + b] << (8 * b);
+         img.push_back(v);
+      }
    }
 
    // buffers of the jobs (words): layer 1 needs 98 words of image, 196 results
